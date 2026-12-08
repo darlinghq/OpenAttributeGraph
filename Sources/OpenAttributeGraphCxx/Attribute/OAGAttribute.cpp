@@ -49,6 +49,9 @@ struct StoredAttribute {
     void *body;
     const OAG::swift::metadata *bodyType;
     bool updating;
+    // A rule attribute is evaluated by its first read even if a value was set on it before (as the conditional
+    // views' UnwrapConditional does with its initial value): that evaluation is what registers its inputs.
+    bool needsFirstEvaluation;
     OAGAttribute parent;
     OAGAttribute dependency;
     uint64_t offset;
@@ -101,7 +104,7 @@ OAGAttribute create_offset_attribute(OAGAttribute attribute, uint64_t offset, st
         return OAGAttributeNil;
     }
     auto *entry = new StoredAttribute{nextAttributeID, nullptr, nullptr, false, 0,
-                                      nullptr, nullptr, false, attribute, OAGAttributeNil, offset,
+                                      nullptr, nullptr, false, false, attribute, OAGAttributeNil, offset,
                                       0, nullptr, nullptr, nullptr, attributes};
     nextAttributeID += 4;
     attributes = entry;
@@ -250,7 +253,8 @@ OAGAttribute OAGGraphCreateAttribute(long index, const void *body, const void * 
     OAGSubgraphRef subgraph = OAGSubgraphGetCurrent();
     OAGGraphRef graph = subgraph != nullptr ? OAGSubgraphGetGraph(subgraph) : nullptr;
     auto *entry = new StoredAttribute{0, type, storage, value != nullptr, isRule ? index : 0,
-                                      bodyStorage, bodyType, false, OAGAttributeNil, OAGAttributeNil, 0,
+                                      bodyStorage, bodyType, false, isRule && bodyStorage != nullptr,
+                                      OAGAttributeNil, OAGAttributeNil, 0,
                                       value != nullptr ? 1u : 0u, nullptr, subgraph, graph, nullptr};
     pthread_mutex_lock(&attributeLock);
     entry->id = nextAttributeID;
@@ -285,9 +289,12 @@ const OAGValue OAGGraphGetValue(OAGAttribute attribute, OAGValueOptions options,
         const OAGValue base = OAGGraphGetValue(parent, options, parentType);
         return {base.value != nullptr ? static_cast<const char *>(base.value) + offset : nullptr, base.flags};
     }
-    const bool needsUpdate = entry != nullptr && !entry->hasValue &&
+    const bool needsUpdate = entry != nullptr && (!entry->hasValue || entry->needsFirstEvaluation) &&
                              entry->ruleIndex != 0 && entry->body != nullptr && !entry->updating;
-    if (needsUpdate) entry->updating = true;
+    if (needsUpdate) {
+        entry->updating = true;
+        entry->needsFirstEvaluation = false;
+    }
     pthread_mutex_unlock(&attributeLock);
     if (needsUpdate) {
         const OAGAttribute previous = updatingAttribute;
