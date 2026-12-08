@@ -9,6 +9,9 @@ public import OpenAttributeGraphCxx
 #if canImport(ObjectiveC)
 import Foundation
 #endif
+#if OPENATTRIBUTEGRAPH_DARLING
+@_spi(Reflection) import Swift
+#endif
 
 @_silgen_name("OAGTypeApplyFields")
 private func OAGTypeApplyFields(
@@ -55,7 +58,20 @@ extension Metadata: Swift.Hashable, Swift.CustomStringConvertible {
         options: ApplyOptions,
         do body: (UnsafePointer<Int8>, Int, Any.Type) -> Bool
     ) -> Bool {
+        #if OPENATTRIBUTEGRAPH_DARLING
+        // OAGTypeApplyFields2 is a stub: it enumerates nothing, so no @State, @Environment or @Binding field of a view
+        // is ever found. The standard library's reflection enumerates the stored properties of structs, tuples and
+        // classes (not the cases of an enum, which nothing on this path needs).
+        var reflectionOptions: _EachFieldOptions = []
+        if options.contains(.enumerateClassFields) { reflectionOptions.insert(.classType) }
+        if options.contains(.continueAfterUnknownField) { reflectionOptions.insert(.ignoreUnknown) }
+        if options.contains(.enumerateEnumCases) { return false }
+        return _forEachField(of: type, options: reflectionOptions) { name, offset, fieldType, _ in
+            body(name, offset, fieldType)
+        }
+        #else
         OAGTypeApplyFields2(of: type, options: options, body: body)
+        #endif
     }
 }
 
