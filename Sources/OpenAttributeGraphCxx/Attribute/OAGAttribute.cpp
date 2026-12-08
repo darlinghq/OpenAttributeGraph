@@ -351,11 +351,12 @@ bool OAGGraphSetValue(OAGAttribute attribute, const void *value, OAGTypeID type)
     entry->hasValue = true;
     ++entry->generation;
     invalidateObservers(entry);
-    const OAGGraphRef graph = entry->graph;
     pthread_mutex_unlock(&attributeLock);
-    if (graph != nullptr && !graph->context.isInvalid() && updatingAttribute == OAGAttributeNil) {
-        graph->context.notify_invalidation(attribute);
-    }
+    // No invalidation callback here: setting an input only dirties the rules that read it. The callback asks the host
+    // for a new transaction, and GraphHost itself sets its transaction and transactionSeed attributes at the start of
+    // every transaction, so notifying from here made each transaction schedule the next one forever (100% CPU).
+    // Hosts that need an update after setValue call graphDidChange themselves (ViewGraph.setSize etc.);
+    // invalidateValue and mutateAttribute(invalidating:) still notify.
     return true;
 }
 
