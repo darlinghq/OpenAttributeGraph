@@ -369,7 +369,9 @@ const void * _Nullable OAGGraphGetOutputValue(OAGTypeID type) {
 }
 
 void OAGGraphSetOutputValue(const void *value, const OAGTypeID type) {
-    // TODO
+    if (updatingAttribute != OAGAttributeNil) {
+        OAGGraphSetValue(updatingAttribute, value, type);
+    }
 }
 
 OAGValueState OAGGraphGetValueState(OAGAttribute attribute) {
@@ -378,8 +380,16 @@ OAGValueState OAGGraphGetValueState(OAGAttribute attribute) {
 }
 
 bool OAGGraphHasValue(OAGAttribute attribute) {
-    // TODO
-    return false;
+    pthread_mutex_lock(&attributeLock);
+    auto *entry = findAttribute(attribute);
+    const OAGAttribute parent = entry != nullptr ? entry->parent : OAGAttributeNil;
+    if (parent != OAGAttributeNil) {
+        pthread_mutex_unlock(&attributeLock);
+        return OAGGraphHasValue(parent);
+    }
+    const bool hasValue = entry != nullptr && entry->hasValue;
+    pthread_mutex_unlock(&attributeLock);
+    return hasValue;
 }
 
 void OAGGraphUpdateValue(OAGAttribute attribute) {
@@ -391,7 +401,22 @@ void OAGGraphPrefetchValue(OAGAttribute attribute) {
 }
 
 void OAGGraphInvalidateValue(OAGAttribute attribute) {
-    // TODO
+    pthread_mutex_lock(&attributeLock);
+    auto *entry = findAttribute(attribute);
+    if (entry == nullptr) {
+        pthread_mutex_unlock(&attributeLock);
+        return;
+    }
+    if (entry->hasValue) {
+        entry->type->vw_destroy(reinterpret_cast<swift::OpaqueValue *>(entry->storage));
+        entry->hasValue = false;
+    }
+    invalidateObservers(entry);
+    const OAGGraphRef graph = entry->graph;
+    pthread_mutex_unlock(&attributeLock);
+    if (graph != nullptr && !graph->context.isInvalid() && updatingAttribute == OAGAttributeNil) {
+        graph->context.notify_invalidation(attribute);
+    }
 }
 
 void OAGGraphVerifyType(OAGAttribute attribute, OAGTypeID type) {
@@ -399,8 +424,12 @@ void OAGGraphVerifyType(OAGAttribute attribute, OAGTypeID type) {
 }
 
 OAGGraphRef OAGGraphGetAttributeGraph(OAGAttribute attribute) {
-    // TODO
-    return nullptr;
+    pthread_mutex_lock(&attributeLock);
+    auto *entry = findAttribute(attribute);
+    const OAGGraphRef graph = entry != nullptr ? entry->graph : nullptr;
+    const OAGAttribute parent = entry != nullptr ? entry->parent : OAGAttributeNil;
+    pthread_mutex_unlock(&attributeLock);
+    return graph != nullptr || parent == OAGAttributeNil ? graph : OAGGraphGetAttributeGraph(parent);
 }
 
 OAGSubgraphRef OAGGraphGetAttributeSubgraph(OAGAttribute attribute) {
@@ -412,15 +441,12 @@ OAGSubgraphRef OAGGraphGetAttributeSubgraph(OAGAttribute attribute) {
 }
 
 _Nullable OAGSubgraphRef OAGGraphGetAttributeSubgraph2(OAGAttribute attribute) {
-    auto attribute_id = OAG::AttributeID(attribute);
-//    attribute_id.validate_data_offset();
-//    auto subgraph = attribute_id.subgraph();
-//    if (subgraph == nullptr) {
-//        OAG::precondition_failure("internal error");
-//    }
-//    return subgraph->to_cf();
-    // TODO
-    return nullptr;
+    pthread_mutex_lock(&attributeLock);
+    auto *entry = findAttribute(attribute);
+    const OAGSubgraphRef subgraph = entry != nullptr ? entry->subgraph : nullptr;
+    const OAGAttribute parent = entry != nullptr ? entry->parent : OAGAttributeNil;
+    pthread_mutex_unlock(&attributeLock);
+    return subgraph != nullptr || parent == OAGAttributeNil ? subgraph : OAGGraphGetAttributeSubgraph2(parent);
 }
 
 const void * OAGGraphReadCachedAttribute(long hashValue, OAGTypeID bodyType, const void *bodyPointer, OAGTypeID valueType, OAGCachedValueOptions options, OAGAttribute attribute, bool unknown) {
