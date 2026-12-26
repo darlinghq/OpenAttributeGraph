@@ -149,6 +149,7 @@ struct RuleEvaluationTests {
         let graph = Graph()
         let otherGraph = Graph()
         let subgraph = Subgraph(graph: graph)
+        defer { withExtendedLifetime(subgraph) {} }
         let otherSubgraph = Subgraph(graph: otherGraph)
         var handled = 0
         subgraph.apply {
@@ -242,4 +243,26 @@ struct RuleEvaluationTests {
             #expect(log.wasModified == [false, true])
         }
     }
+
+    @Test
+    func theUpdateFunctionIsMadeOnce() {
+        let graph = Graph()
+        withExtendedLifetime(graph) {
+            Subgraph(graph: graph).apply {
+                var made = 0
+                let attribute = withUnsafePointer(to: BareBody()) { body in
+                    Attribute<Int>(body: body, value: nil, flags: []) {
+                        made += 1
+                        return { _, _ in withUnsafePointer(to: 3) { Graph.setOutputValue($0) } }
+                    }
+                }
+                #expect(attribute.value == 3)
+                attribute.invalidateValue()
+                #expect(attribute.value == 3)
+                #expect(made == 1)
+            }
+        }
+    }
 }
+
+private struct BareBody: _AttributeBody {}
