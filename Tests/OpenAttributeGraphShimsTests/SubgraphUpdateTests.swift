@@ -73,6 +73,7 @@ struct SubgraphUpdateTests {
         let parent = Subgraph(graph: graph)
         let child = Subgraph(graph: graph)
         let grandchild = Subgraph(graph: graph)
+        defer { withExtendedLifetime((child, grandchild)) {} }
         parent.addChild(child)
         child.addChild(grandchild)
         let log = Log()
@@ -139,6 +140,7 @@ struct SubgraphUpdateTests {
         let graph = Graph()
         let parent = Subgraph(graph: graph)
         let child = Subgraph(graph: graph)
+        defer { withExtendedLifetime((parent, child)) {} }
         parent.addChild(child)
         let log = Log()
         let inParent = parent.apply { Attribute(CountingRule(log: log)) }

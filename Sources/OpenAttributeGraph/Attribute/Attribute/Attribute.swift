@@ -102,24 +102,24 @@ public struct Attribute<Value> {
         body: UnsafePointer<Body>,
         value: UnsafePointer<Value>?,
         flags: _AttributeType.Flags = [],
-        update: @escaping AttributeUpdateBlock
+        update: AttributeUpdateBlock
     ) {
         #if os(WASI)
         // This is a compiler issue and SwiftWasm toolchain enable the assertation
         // See https://github.com/swiftwasm/swift/issues/5569
         fatalError("Swift 5.9.1 Compiler issue - type mismatch of Unmanaged<OAGGraphContext> and OAGGraphContext")
         #else
-        guard let context = Subgraph.currentGraphContext else {
+        guard Subgraph.current != nil else {
             fatalError("attempting to create attribute with no subgraph: \(Value.self)")
         }
-        let index = Graph.typeIndex(
-            ctx: context,
+        let index = Graph.retainedTypeIndex(
             body: Body.self,
             valueType: Metadata(Value.self),
             flags: flags,
             update: update
         )
         identifier = OAGGraphCreateAttribute(index: index, body: body, value: value)
+        OAGSwiftReleaseRuleType(index)
         #endif
     }
 

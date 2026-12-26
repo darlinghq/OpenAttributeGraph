@@ -22,6 +22,7 @@ struct SubgraphReleaseTests {
     @Test
     func anAttributeThatOutlivesItsSubgraphHasNoSubgraph() {
         let graph = Graph()
+        defer { withExtendedLifetime(graph) {} }
         let attribute = attributeOfReleasedSubgraph(in: graph)
         #expect(attribute.subgraph2 == nil)
         // Its value can still be read.
@@ -43,6 +44,7 @@ struct SubgraphReleaseTests {
         let graph = Graph()
         let base = attributeOfReleasedSubgraph(in: graph)
         let root = Subgraph(graph: graph)
+        defer { withExtendedLifetime(root) {} }
         let child = root.apply { base.create(offset: 0) }
         #expect(child.subgraph2 == nil)
     }
