@@ -93,4 +93,18 @@ struct SubgraphObserverTests {
         #expect(kept.isValid)
         withExtendedLifetime(other) {}
     }
+
+    @Test
+    func aDeferredInvalidationRunsTheObserversAtOnce() {
+        let graph = Graph()
+        let subgraph = Subgraph(graph: graph)
+        let log = Log()
+        _ = subgraph.addObserver { log.runs.append("run") }
+        graph.withoutSubgraphInvalidation {
+            subgraph.invalidate()
+            #expect(log.runs == ["run"])
+        }
+        #expect(log.runs == ["run"])
+        withExtendedLifetime(graph) {}
+    }
 }

@@ -61,9 +61,12 @@ extension AnyAttribute {
         }
     }
 
-    public func breadthFirstSearch(options _: SearchOptions = [], _: (AnyAttribute) -> Bool) -> Bool {
-        fatalError("TODO")
+    public func breadthFirstSearch(options: SearchOptions = [], _ body: (AnyAttribute) -> Bool) -> Bool {
+        AnyAttribute.search(self, options: options, body: body)
     }
+
+    @_silgen_name("OAGGraphSearch")
+    private static func search(_ attribute: AnyAttribute, options: SearchOptions, body: (AnyAttribute) -> Bool) -> Bool
 
     public var _bodyType: Any.Type {
         info.type.pointee.self_id.type
@@ -85,6 +88,19 @@ extension AnyAttribute {
         nonmutating set {
             _indirectDependency = newValue ?? .nil
         }
+    }
+}
+
+// MARK: Hashable
+
+// Declared here for the same reason as Graph's Equatable (Graph.swift).
+extension AnyAttribute: @retroactive Hashable {
+    public static func == (lhs: AnyAttribute, rhs: AnyAttribute) -> Bool {
+        lhs.rawValue == rhs.rawValue
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(rawValue)
     }
 }
 
