@@ -14,6 +14,19 @@ extension Subgraph {
     public typealias ChildFlags = AnyAttribute.Flags
 }
 
+// Core Foundation types are Hashable by identity on Apple platforms only.
+#if !canImport(Darwin)
+extension Subgraph: @retroactive Hashable {
+    public static func == (lhs: Subgraph, rhs: Subgraph) -> Bool {
+        lhs === rhs
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(ObjectIdentifier(self))
+    }
+}
+#endif
+
 extension Subgraph {
     public func addObserver(_ observer: @escaping () -> Void) -> Int {
         Subgraph.addObserver(self, observer: observer)
@@ -23,7 +36,9 @@ extension Subgraph {
         #if !os(WASI)
         let update = Graph.clearUpdate()
         let current = Subgraph.current
+        let updatingSubgraph = OAGGraphExchangeUpdatingSubgraph(nil)
         defer {
+            _ = OAGGraphExchangeUpdatingSubgraph(updatingSubgraph)
             Subgraph.current = current
             Graph.setUpdate(update)
         }
@@ -67,3 +82,6 @@ extension Subgraph {
     @_silgen_name("OAGSubgraphAddObserver")
     private static func addObserver(_ graph: Subgraph, observer: @escaping () -> Void) -> Int
 }
+
+@_silgen_name("OAGGraphExchangeUpdatingSubgraph")
+private func OAGGraphExchangeUpdatingSubgraph(_ subgraph: UnsafeRawPointer?) -> UnsafeRawPointer?

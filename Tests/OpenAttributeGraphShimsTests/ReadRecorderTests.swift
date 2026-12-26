@@ -81,6 +81,12 @@ private struct OwnerRule: StatefulRule {
     }
 }
 
+private struct DoubleRule: Rule, Hashable {
+    let source: Attribute<Int>
+
+    var value: Int { source.value * 2 }
+}
+
 private struct Layout {
     var owner: AnyAttribute
     var child: Attribute<Layout>?
@@ -219,6 +225,7 @@ private struct WritingRule: StatefulRule {
 /// How the input changes after its reader has skipped it twice.
 private enum Change: CaseIterable {
     case ownStore, storeOfAnAddedInput, assignment, assignmentFromANestedRule, partAssignment, ownPartWrite
+    case assignmentInAnUpdate
 }
 
 /// Reads `input` only in its first run and while `trigger` is as in the run before, and keeps what it got.
@@ -570,6 +577,10 @@ struct ReadRecorderTests {
                 input.value = Pair(first: 0, second: 100)
             case .partAssignment:
                 second.value = 100
+            case .assignmentInAnUpdate:
+                AnyRuleContext(attribute: input.identifier).update {
+                    input.value = Pair(first: 0, second: 100)
+                }
             default:
                 // A change from outside marks every observer, so the rule runs before the input does.
                 source.value = 2
@@ -776,29 +787,83 @@ struct ReadRecorderTests {
     }
 
     @Test
+    func aCachedReadIsAnInputOfTheReaderNotTheOwner() {
+        let graph = Graph()
+        Subgraph(graph: graph).apply {
+            let log = Log()
+            let source = Attribute(value: 1)
+            let owner = Attribute(BodyRule {
+                log.owner += 1
+                return log.owner
+            })
+            let reader = Attribute(BodyRule {
+                log.child += 1
+                return DoubleRule(source: source).cachedValue(owner: owner.identifier)
+            })
+            #expect(owner.value == 1)
+            #expect(reader.value == 2)
+
+            source.value = 3
+            #expect(owner.value == 1)
+            #expect(reader.value == 6)
+            #expect(log.child == 2)
+        }
+        withExtendedLifetime(graph) {}
+    }
+
+    @Test
+    func aCachedReadThatFindsOneIsAnInputOfTheReaderNotTheOwner() {
+        let graph = Graph()
+        Subgraph(graph: graph).apply {
+            let log = Log()
+            let source = Attribute(value: 1)
+            let creator = Attribute(value: 0)
+            let owner = Attribute(BodyRule {
+                log.owner += 1
+                return log.owner
+            })
+            #expect(DoubleRule(source: source).cachedValue(owner: creator.identifier) == 2)
+            let reader = Attribute(BodyRule {
+                log.child += 1
+                return DoubleRule(source: source).cachedValueIfExists(owner: owner.identifier) ?? -1
+            })
+            #expect(owner.value == 1)
+            #expect(reader.value == 2)
+
+            source.value = 3
+            #expect(owner.value == 1)
+            #expect(reader.value == 6)
+            #expect(log.child == 2)
+        }
+        withExtendedLifetime(graph) {}
+    }
+
+    @Test
     func aReadInsideWithoutUpdateIsNoInput() {
         let graph = Graph()
         Subgraph(graph: graph).apply {
             let log = Log()
             let shown = Attribute(value: 10)
             let hidden = Attribute(value: 1)
+            let cached = Attribute(value: 1)
             let weakly = Attribute(value: 100)
             let weakReference = WeakAttribute(weakly)
             let rule = Attribute(BodyRule {
                 log.owner += 1
                 return shown.value + Graph.withoutUpdate {
-                    hidden.value + (weakReference.value ?? 0)
+                    hidden.value + DoubleRule(source: cached).cachedValue(owner: nil) + (weakReference.value ?? 0)
                 }
             })
-            #expect(rule.value == 111)
+            #expect(rule.value == 113)
 
             hidden.value = 2
+            cached.value = 3
             weakly.value = 200
-            #expect(rule.value == 111)
+            #expect(rule.value == 113)
             #expect(log.owner == 1)
 
             shown.value = 20
-            #expect(rule.value == 222)
+            #expect(rule.value == 228)
         }
         withExtendedLifetime(graph) {}
     }
