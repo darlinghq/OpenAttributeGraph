@@ -275,6 +275,40 @@ private struct NestedFieldRule: StatefulRule {
     }
 }
 
+private final class Current {
+    var input: Attribute<Int>
+
+    init(_ input: Attribute<Int>) { self.input = input }
+}
+
+/// Reads whatever `current` holds, and leaves it out when it asks for changes.
+private struct SwitchingRule: StatefulRule {
+    typealias Value = Int
+
+    let current: Current
+    let trigger: Attribute<Int>
+    let log: Log
+
+    mutating func updateValue() {
+        log.anyChanged.append(Graph.anyInputsChanged(excluding: [current.input.identifier, trigger.identifier]))
+        value = trigger.value + current.input.value
+    }
+}
+
+/// Invalidates `doomed` when `source` becomes 2.
+private struct InvalidatingRule: Rule {
+    typealias Value = Int
+
+    let source: Attribute<Int>
+    let doomed: Subgraph
+
+    var value: Int {
+        let value = source.value
+        if value == 2 { doomed.invalidate() }
+        return value
+    }
+}
+
 @MainActor
 @Suite(.enabled(if: attributeGraphVendor == .oag))
 struct ChangedInputTests {
@@ -738,6 +772,51 @@ struct ChangedInputTests {
             nested.value = Nested(pair: Pair(first: 1, second: 5))
             #expect(rule.value == 6)
             #expect(log.anyChanged.last == true)
+        }
+    }
+
+    @Test
+    func anyInputsChangedSurvivesTheDestructionOfAnInput() {
+        withGraph { graph, _ in
+            let log = Log()
+            let source = Attribute(value: 1)
+            let trigger = Attribute(value: 1)
+            let doomed = Subgraph(graph: graph)
+            defer { withExtendedLifetime(doomed) {} }
+            let input = doomed.apply { Attribute(value: 1) }
+            let invalidating = Attribute(InvalidatingRule(source: source, doomed: doomed))
+            let rule = Attribute(SometimesReadingRule(input: invalidating, trigger: trigger, log: log))
+            rule.addInput(input, token: 0)
+            _ = rule.value
+            // Bringing the first input up to date invalidates the subgraph of the second one.
+            source.value = 2
+            _ = rule.value
+            // By now the second input is destroyed. It neither counts as changed nor keeps the rule from running.
+            trigger.value = 2
+            #expect(rule.value == 4)
+            #expect(log.anyChanged.suffix(2) == [true, false])
+        }
+    }
+
+    @Test
+    func anyInputsChangedForgetsWhatWasReadThroughADestroyedOffset() {
+        withGraph { graph, _ in
+            let log = Log()
+            let source = Attribute(value: Pair(first: 1, second: 1))
+            let trigger = Attribute(value: 1)
+            let children = [Subgraph(graph: graph), Subgraph(graph: graph)]
+            defer { withExtendedLifetime(children) {} }
+            let offsets = children.map { $0.apply { source.unsafeOffset(at: 0, as: Int.self) } }
+            let current = Current(offsets[0])
+            let rule = Attribute(SwitchingRule(current: current, trigger: trigger, log: log))
+            #expect(rule.value == 2)
+            children[0].invalidate()
+            current.input = offsets[1]
+            trigger.value = 2
+            #expect(rule.value == 3)
+            source.value = Pair(first: 5, second: 1)
+            #expect(rule.value == 7)
+            #expect(log.anyChanged.last == false)
         }
     }
 }

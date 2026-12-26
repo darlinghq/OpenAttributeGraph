@@ -102,6 +102,21 @@ struct IndirectAttributeTests {
     }
 
     @Test
+    func rulesSeeTheDefaultSourceAfterTheSourceIsDestroyed() {
+        let graph = Graph()
+        let child = Subgraph(graph: graph)
+        Subgraph(graph: graph).apply {
+            let indirect = IndirectAttribute(source: Attribute(value: 1))
+            indirect.source = child.apply { Attribute(value: 2) }
+            let rule = Attribute(ReadingRule(source: indirect.projectedValue, log: Log()))
+            #expect(rule.value == 2)
+            child.invalidate()
+            #expect(rule.value == 1)
+        }
+        withExtendedLifetime(graph) {}
+    }
+
+    @Test
     func changingTheSourceTellsTheHostOnce() {
         let graph = Graph()
         let log = Log()
@@ -152,5 +167,49 @@ struct IndirectAttributeTests {
                 #expect(other.value == 1)
             }
         }
+    }
+
+    enum Reader: CaseIterable {
+        // Reads before the source is destroyed, or only afterwards.
+        case before, after
+        // Does not read: the attribute is an added input.
+        case added
+        // Reads through a second indirect attribute that is destroyed with the source, or after it.
+        case throughDestroyed, throughDestroyedLater
+    }
+
+    @Test(arguments: Reader.allCases)
+    func aNewSourceReachesTheReadersOfADestroyedOne(reader: Reader) {
+        let graph = Graph()
+        let live = Subgraph(graph: graph)
+        let doomed = Subgraph(graph: graph)
+        let later = Subgraph(graph: graph)
+        defer { withExtendedLifetime((graph, live, doomed, later)) {} }
+        let source = doomed.apply { Attribute(value: 1) }
+        let next = live.apply { Attribute(value: 2) }
+        let indirect = live.apply { IndirectAttribute(source: source) }
+        var read = indirect.attribute
+        if reader == .throughDestroyed || reader == .throughDestroyedLater {
+            let owner = reader == .throughDestroyed ? doomed : later
+            read = owner.apply { IndirectAttribute(source: indirect.attribute).attribute }
+        }
+        let log = Log()
+        let rule = live.apply {
+            let rule = Attribute(ReadingRule(source: reader == .added ? next : read, log: log))
+            if reader == .added { rule.addInput(indirect.identifier, token: 0) }
+            return rule
+        }
+        if reader != .after { _ = rule.value }
+        doomed.invalidate()
+        #expect(rule.value == (reader == .added ? 2 : 1))
+        later.invalidate()
+
+        let runs = log.runs
+        indirect.source = live.apply { Attribute(value: 3) }
+        #expect(rule.value == (reader == .added ? 2 : 3))
+        #expect(log.runs == runs + 1)
+        indirect.value = 4
+        #expect(rule.value == (reader == .added ? 2 : 4))
+        #expect(log.runs == runs + 2)
     }
 }

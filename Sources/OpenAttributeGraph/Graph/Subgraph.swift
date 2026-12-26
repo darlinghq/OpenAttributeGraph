@@ -23,7 +23,9 @@ extension Subgraph {
         #if !os(WASI)
         let update = Graph.clearUpdate()
         let current = Subgraph.current
+        let updatingSubgraph = OAGGraphExchangeUpdatingSubgraph(nil)
         defer {
+            _ = OAGGraphExchangeUpdatingSubgraph(updatingSubgraph)
             Subgraph.current = current
             Graph.setUpdate(update)
         }
@@ -67,3 +69,6 @@ extension Subgraph {
     @_silgen_name("OAGSubgraphAddObserver")
     private static func addObserver(_ graph: Subgraph, observer: @escaping () -> Void) -> Int
 }
+
+@_silgen_name("OAGGraphExchangeUpdatingSubgraph")
+private func OAGGraphExchangeUpdatingSubgraph(_ subgraph: UnsafeRawPointer?) -> UnsafeRawPointer?
