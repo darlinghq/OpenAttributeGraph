@@ -1,0 +1,98 @@
+//
+//  InvalidationCostTests.swift
+//  OpenAttributeGraphShimsTests
+
+import OpenAttributeGraphShims
+import Testing
+
+private struct IncrementRule: Rule {
+    let source: Attribute<Int>
+
+    var value: Int { source.value + 1 }
+}
+
+/// What a change costs may depend on the rules it reaches, not on how many attributes there are. The limits are far from
+/// the ratios of a linear search (over 100 and 20), so that a busy machine does not fail them.
+@MainActor
+@Suite(.enabled(if: attributeGraphVendor == .oag), .serialized)
+struct InvalidationCostTests {
+    private func inSubgraph(_ body: () -> Void) {
+        let graph = Graph()
+        let subgraph = Subgraph(graph: graph)
+        withExtendedLifetime((graph, subgraph)) { subgraph.apply(body) }
+    }
+
+    /// The shortest of several times that `changes` changes of `source` take.
+    private nonisolated func cost(of source: Attribute<Int>, changes: Int) -> Duration {
+        let clock = ContinuousClock()
+        var next = source.value
+        return (0 ..< 5).map { _ in
+            clock.measure {
+                for _ in 0 ..< changes {
+                    next += 1
+                    source.value = next
+                }
+            }
+        }.min()!
+    }
+
+    @Test
+    func aChangeCostsTheSameInALargeGraph() {
+        inSubgraph {
+            let source = Attribute(value: 0)
+            let rules = (0 ..< 20).map { _ in Attribute(IncrementRule(source: source)) }
+            #expect(rules.allSatisfy { $0.value == 1 })
+            let small = cost(of: source, changes: 200)
+            for index in 0 ..< 40_000 {
+                _ = Attribute(value: index)
+            }
+            let large = cost(of: source, changes: 200)
+            print("200 changes: \(small) in a small graph, \(large) with 40000 more attributes")
+            #expect(large < small * 10)
+            #expect(rules.allSatisfy { $0.value == source.value + 1 })
+        }
+    }
+
+    @Test
+    func aChangeCostsAsMuchPerRuleForManyRules() {
+        inSubgraph {
+            func costOfReaching(_ count: Int) -> Duration {
+                let source = Attribute(value: 0)
+                let rules = (0 ..< count).map { _ in Attribute(IncrementRule(source: source)) }
+                #expect(rules.allSatisfy { $0.value == 1 })
+                // As many rules reached in every measurement, so that a pause weighs the same in each.
+                let result = cost(of: source, changes: 8000 / count)
+                #expect(rules.allSatisfy { $0.value == source.value + 1 })
+                return result
+            }
+            let few = costOfReaching(200)
+            let many = costOfReaching(8000)
+            print("8000 rules reached: \(few) with 200 per change, \(many) with 8000 per change")
+            #expect(many < few * 8)
+        }
+    }
+
+    /// Two ways lead to the last rule.
+    @Test
+    func aChangeReachesEveryRuleBehindIt() {
+        inSubgraph {
+            let source = Attribute(value: 0)
+            let left = Attribute(IncrementRule(source: source))
+            let right = Attribute(IncrementRule(source: source))
+            let leftEnd = Attribute(IncrementRule(source: left))
+            let rightEnd = Attribute(IncrementRule(source: right))
+            let last = Attribute(SumRule(first: leftEnd, second: rightEnd))
+            for value in 1 ... 3 {
+                source.value = value
+                #expect(last.value == 2 * value + 4)
+            }
+        }
+    }
+}
+
+private struct SumRule: Rule {
+    let first: Attribute<Int>
+    let second: Attribute<Int>
+
+    var value: Int { first.value + second.value }
+}

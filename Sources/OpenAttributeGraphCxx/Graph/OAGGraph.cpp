@@ -203,8 +203,8 @@ void OAGGraphSetUpdate(const void * _Nullable value) {
 
 const void * _Nullable OAGGraphClearUpdate(void) {
     void * value = pthread_getspecific(OAG::Graph::current_key());
-    bool isDirty = (uint64_t)value & 0x1;
-    if (value != nullptr && isDirty) {
+    const bool isHidden = (uint64_t)value & 0x1;
+    if (value != nullptr && !isHidden) {
         pthread_setspecific(OAG::Graph::current_key(), (void *)((uint64_t)value | 0x1));
     }
     return value;

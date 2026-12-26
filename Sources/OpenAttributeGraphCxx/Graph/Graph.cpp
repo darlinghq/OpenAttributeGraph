@@ -26,6 +26,18 @@ OAG::Graph::Graph() OAG_NOEXCEPT {
     // TODO
 }
 
+OAG::Graph::UpdateScope::UpdateScope() OAG_NOEXCEPT : _previous(pthread_getspecific(current_key())) {
+    pthread_setspecific(current_key(), this);
+}
+
+OAG::Graph::UpdateScope::~UpdateScope() OAG_NOEXCEPT {
+    pthread_setspecific(current_key(), _previous);
+}
+
+bool OAG::Graph::updates_are_hidden() OAG_NOEXCEPT {
+    return (reinterpret_cast<uintptr_t>(pthread_getspecific(current_key())) & 1) != 0;
+}
+
 const void OAG::Graph::value_mark_all() const OAG_NOEXCEPT {
     // TODO
 }

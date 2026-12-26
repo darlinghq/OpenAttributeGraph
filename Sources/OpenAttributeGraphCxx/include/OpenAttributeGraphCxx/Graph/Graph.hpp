@@ -114,6 +114,21 @@ public:
     const static pthread_key_t& current_key() OAG_NOEXCEPT {
         return _current_update_key;
     }
+
+    // A rule evaluation on this thread. OAGGraphClearUpdate sets the low bit of the thread's pointer to it, which hides
+    // it from reads.
+    class UpdateScope final {
+    public:
+        UpdateScope() OAG_NOEXCEPT;
+        ~UpdateScope() OAG_NOEXCEPT;
+        UpdateScope(const UpdateScope &) = delete;
+        UpdateScope &operator=(const UpdateScope &) = delete;
+    private:
+        void * _Nullable _previous;
+    };
+
+    // True while OAGGraphClearUpdate hides the innermost update of this thread.
+    static bool updates_are_hidden() OAG_NOEXCEPT;
     
     Graph() OAG_NOEXCEPT;
     
