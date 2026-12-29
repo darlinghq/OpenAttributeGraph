@@ -576,10 +576,12 @@ void OAGGraphSetFlags(OAGAttribute attribute, OAGAttributeFlags flags) {
 std::vector<OAGAttribute> OAGAttributesOfSubgraphs(const std::vector<OAGSubgraphRef> &subgraphs, OAGAttributeFlags flags,
                                                    bool onlyDirty) {
     std::vector<OAGAttribute> result;
+    // A hashed membership test: a scan of the subgraph list for every attribute is quadratic in a large tree.
+    const std::unordered_set<OAGSubgraphRef> wanted(subgraphs.begin(), subgraphs.end());
     pthread_mutex_lock(&attributeLock);
     for (auto *entry = attributes; entry != nullptr; entry = entry->next) {
         if (entry->subgraph == nullptr || entry->subgraphInvalid || (entry->flags & flags) == 0) continue;
-        if (std::find(subgraphs.begin(), subgraphs.end(), entry->subgraph) == subgraphs.end()) continue;
+        if (wanted.count(entry->subgraph) == 0) continue;
         if (onlyDirty) {
             const bool isRule = entry->ruleIndex != 0 && entry->body != nullptr;
             if (!isRule || entry->updating || (entry->evaluated && !entry->needsEvaluation)) continue;

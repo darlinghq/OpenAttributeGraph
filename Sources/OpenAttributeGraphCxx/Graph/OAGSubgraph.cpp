@@ -13,6 +13,7 @@
 #include <dispatch/dispatch.h>
 #include <algorithm>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // Implemented with the attributes (OAGAttribute.cpp).
@@ -94,10 +95,12 @@ void unlink_parent_locked(OAGSubgraphRef parent, OAGSubgraphRef child) {
 std::vector<OAGSubgraphRef> subtree_locked(OAGSubgraphRef root) {
     std::vector<OAGSubgraphRef> result;
     std::vector<OAGSubgraphRef> pending{root};
+    // A hashed visited set: a scan of the result for every subgraph is quadratic in a large tree.
+    std::unordered_set<OAGSubgraphRef> seen;
     while (!pending.empty()) {
         OAGSubgraphRef subgraph = pending.back();
         pending.pop_back();
-        if (std::find(result.begin(), result.end(), subgraph) != result.end()) continue;
+        if (!seen.insert(subgraph).second) continue;
         auto it = links.find(subgraph);
         if (it != links.end() && it->second.invalid) continue;
         result.push_back(subgraph);
