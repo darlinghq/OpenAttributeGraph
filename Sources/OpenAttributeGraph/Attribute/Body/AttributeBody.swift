@@ -27,6 +27,11 @@ extension _AttributeBody {
 }
 
 extension _AttributeBody {
+    /// Whether the update running on this thread was cancelled. Aborts if it runs none.
+    public var updateWasCancelled: Bool { __OAGGraphUpdateWasCancelled() }
+}
+
+extension _AttributeBody {
     static func _visitBody<Visitor: AttributeBodyVisitor>(_ visitor: inout Visitor, _ body: UnsafeRawPointer) {
         visitor.visit(body: body.assumingMemoryBound(to: Self.self))
     }
