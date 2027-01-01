@@ -3,11 +3,22 @@
 //  OpenAttributeGraphCxx
 
 #include <OpenAttributeGraphCxx/Graph/Graph.hpp>
+#include <OpenAttributeGraph/OAGAttribute.h>
 #include <OpenAttributeGraph/OAGGraph.h>
 #include <OpenAttributeGraphCxx/Misc/assert.hpp>
+#include "../Attribute/AttributeUse.hpp"
+#include <algorithm>
+#include <pthread.h>
 
 extern "C" void *swift_retain(void *object);
 extern "C" void swift_release(void *object);
+// Implemented with the attributes (OAGAttribute.cpp).
+extern "C" OAGAttribute OAGGraphExchangeUpdatingAttribute(OAGAttribute attribute, const void **subgraph);
+
+namespace {
+// Guards the context lists of all graphs and, against a delivery, their update callbacks.
+pthread_mutex_t contextsLock = PTHREAD_MUTEX_INITIALIZER;
+}
 
 OAG::Graph::Context &OAG::Graph::Context::from_cf(OAGGraphRef storage) OAG_NOEXCEPT {
     if (storage->context.isInvalid()) {
@@ -22,14 +33,23 @@ _context(nullptr),
 _id(OAGMakeUniqueID()),
 _invalidation_callback(nullptr),
 _update_callback(nullptr),
-unknown1(0),
+_needsUpdate(0),
 unknown2(0),
 unknown3(0),
 _isInvalid(false) {
-    // TODO
+    pthread_mutex_lock(&contextsLock);
+    graph._contexts.push_back(this);
+    pthread_mutex_unlock(&contextsLock);
 }
 
 OAG::Graph::Context::~Context() OAG_NOEXCEPT {
+    pthread_mutex_lock(&contextsLock);
+    auto &contexts = _graph->_contexts;
+    contexts.erase(std::remove(contexts.begin(), contexts.end(), this), contexts.end());
+    if (needs_update()) {
+        _graph->needsUpdate = std::any_of(contexts.begin(), contexts.end(), [](auto *c) { return c->needs_update(); });
+    }
+    pthread_mutex_unlock(&contextsLock);
     const void *invalidation = _invalidation_callback.context();
     const void *update = _update_callback.context();
     _invalidation_callback = nullptr;
@@ -52,9 +72,54 @@ void OAG::Graph::Context::set_update_callback(ClosureFunction<void> callback) OA
     if (callback.context() != nullptr) {
         swift_retain(const_cast<void *>(callback.context()));
     }
+    pthread_mutex_lock(&contextsLock);
     const void *old = _update_callback.context();
     _update_callback = callback;
+    pthread_mutex_unlock(&contextsLock);
     if (old != nullptr) swift_release(const_cast<void *>(old));
+}
+
+void OAG::Graph::Context::set_needs_update() OAG_NOEXCEPT {
+    // Under the lock: a context that leaves computes the flag of the graph from those of the others.
+    pthread_mutex_lock(&contextsLock);
+    _needsUpdate = 1;
+    _graph->needsUpdate = true;
+    pthread_mutex_unlock(&contextsLock);
+}
+
+bool OAG::Graph::has_contexts() const OAG_NOEXCEPT {
+    pthread_mutex_lock(&contextsLock);
+    const bool result = !_contexts.empty();
+    pthread_mutex_unlock(&contextsLock);
+    return result;
+}
+
+// A transaction of any context of the graph serves the requests of all of them.
+void OAG::Graph::deliver_needs_update(OAGAttribute keep) OAG_NOEXCEPT {
+    if (!needsUpdate.exchange(false)) return;
+    // Copied and retained first: a callback may replace itself or invalidate its context.
+    std::vector<std::pair<OAGUniqueID, ClosureFunction<void>>> due;
+    pthread_mutex_lock(&contextsLock);
+    for (Context *context : _contexts) {
+        if (context->_needsUpdate.exchange(0) == 0 || !context->_update_callback) continue;
+        if (const void *kept = context->_update_callback.context()) swift_retain(const_cast<void *>(kept));
+        due.emplace_back(context->_id, context->_update_callback);
+    }
+    pthread_mutex_unlock(&contextsLock);
+    OAGAttributesBeginUse();
+    // What they read is no input of the rule whose read of another graph may have started this transaction.
+    const void *subgraph = nullptr;
+    const OAGAttribute outer = OAGGraphExchangeUpdatingAttribute(OAGAttributeNil, &subgraph);
+    for (const auto &[id, callback] : due) {
+        // An earlier callback may have destroyed the context. By identifier: its address can be reused.
+        pthread_mutex_lock(&contextsLock);
+        const bool shares = std::any_of(_contexts.begin(), _contexts.end(), [id](auto *c) { return c->_id == id; });
+        pthread_mutex_unlock(&contextsLock);
+        if (shares) callback();
+        if (const void *kept = callback.context()) swift_release(const_cast<void *>(kept));
+    }
+    OAGGraphExchangeUpdatingAttribute(outer, &subgraph);
+    OAGAttributesEndUse(keep);
 }
 
 const bool OAG::Graph::Context::thread_is_updating() const OAG_NOEXCEPT {

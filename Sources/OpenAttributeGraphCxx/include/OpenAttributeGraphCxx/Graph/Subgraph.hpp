@@ -40,17 +40,18 @@ public:
         pthread_key_create(&_current_subgraph_key, nullptr);
     }
     
-    OAG_INLINE OAG_CONSTEXPR
+    OAG_INLINE
     const static pthread_key_t& current_key() OAG_NOEXCEPT {
+        OAG::Graph::make_keys();
         return _current_subgraph_key;
     }
     
-    OAG_INLINE OAG_CONSTEXPR
+    OAG_INLINE
     static Subgraph *get_current() OAG_NOEXCEPT {
         return (OAG::Subgraph*)pthread_getspecific(OAG::Subgraph::current_key());
     }
     
-    OAG_INLINE OAG_CONSTEXPR
+    OAG_INLINE
     static int set_current(Subgraph *subgraph) OAG_NOEXCEPT {
         return pthread_setspecific(OAG::Subgraph::current_key(), subgraph);
     }
