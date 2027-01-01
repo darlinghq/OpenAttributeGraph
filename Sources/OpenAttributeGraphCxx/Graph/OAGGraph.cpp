@@ -6,13 +6,15 @@
 #include <OpenAttributeGraphCxx/Graph/Graph.hpp>
 #include <OpenAttributeGraphCxx/Misc/assert.hpp>
 #include <OpenAttributeGraphCxx/Data/ClosureFunction.hpp>
+#include "../Attribute/AttributeUse.hpp"
 #include <new>
 #include <pthread.h>
 
-// Implemented with the attributes (OAGAttribute.cpp).
-void OAGAttributesForgetGraph(OAGGraphRef graph);
 // Implemented with the subgraphs (OAGSubgraph.cpp).
 void OAGSubgraphsInvalidateContext(OAGUniqueID contextID);
+void OAGSubgraphsForgetGraph(OAGUniqueID contextID);
+// Implemented with the attributes (OAGAttribute.cpp).
+void OAGAttributesForgetGraph(OAGGraphRef graph, bool released);
 
 OAGGraphRef OAGGraphCreate() {
     return OAGGraphCreateShared(nullptr);
@@ -47,12 +49,18 @@ namespace {
 CFRuntimeClass &graph_type_id() {
     static auto dealloc = [](const void* ptr) {
         OAGGraphRef storage = (OAGGraphRef)ptr;
-        // Also for an invalidated graph: its attributes still point at it.
-        OAGAttributesForgetGraph(storage);
+        // Before any value is destroyed: a deinitializer may create an attribute in a subgraph that lives on.
+        OAGSubgraphsForgetGraph(storage->context.get_id());
+        // Also for an invalidated graph: values of attributes created in its subgraphs afterwards are kept for it.
+        OAGAttributesForgetGraph(storage, true);
+        // The deinitializer of a value may have invalidated it.
         if (storage->context.isInvalid()) {
             return;
         }
+        OAG::Graph &graph = storage->context.get_graph();
         storage->context.~Context();
+        // What a deferral kept goes with the graph, not with one of its contexts.
+        if (!graph.has_contexts()) OAGAttributesEndDeferral(graph);
     };
     static CFRuntimeClass klass = {
         0,
@@ -133,8 +141,15 @@ void OAGGraphInvalidate(OAGGraphRef graph) {
     if (graph->context.isInvalid()) {
         return;
     }
+    OAGAttributesForgetGraph(graph, false);
+    // And the deinitializer of a value.
+    if (graph->context.isInvalid()) {
+        return;
+    }
+    OAG::Graph &data = graph->context.get_graph();
     graph->context.~Context();
     graph->context.setInvalid(true);
+    if (!data.has_contexts()) OAGAttributesEndDeferral(data);
 }
 
 void OAGGraphInvalidateAllValues(OAGGraphRef graph) {
@@ -169,29 +184,36 @@ uint64_t OAGGraphGetCounter(OAGGraphRef graph, OAGGraphCounterQueryType query) {
         OAG::precondition_failure("invalidated graph");
     }
     OAG::Graph::Context& context = graph->context;
+    const OAG::Graph &data = context.get_graph();
     switch (query) {
         case OAGGraphCounterQueryTypeNodes:
-            return context.get_graph().get_counter_0();
+            return data.nodes;
         case OAGGraphCounterQueryTypeTransactions:
-            return context.get_graph().get_counter_1();
+            return data.transactions;
         case OAGGraphCounterQueryTypeUpdates:
-            return context.get_graph().get_counter_2();
+            return data.updates;
         case OAGGraphCounterQueryTypeChanges:
-            return context.get_graph().get_counter_3();
+            return data.changes;
         case OAGGraphCounterQueryTypeContextID:
-            return context.get_graph().get_counter_4();
+            return context.get_id();
         case OAGGraphCounterQueryTypeGraphID:
-            return context.get_graph().get_counter_5();
+            return data.id;
         case OAGGraphCounterQueryTypeContextThreadUpdating:
             return context.thread_is_updating();
         case OAGGraphCounterQueryTypeThreadUpdating:
-            return context.get_graph().thread_is_updating();
+            return data.thread_is_updating();
         case OAGGraphCounterQueryTypeContextNeedsUpdate:
-            return context.get_graph().get_counter_8();
+            return context.needs_update();
         case OAGGraphCounterQueryTypeNeedsUpdate:
-            return context.get_graph().get_counter_9();
+            return data.needsUpdate;
         case OAGGraphCounterQueryTypeMainThreadUpdates:
-            return context.get_graph().get_counter_10();
+            return data.mainThreadUpdates;
+        case OAGGraphCounterQueryTypeCreatedNodes:
+            return data.createdNodes;
+        case OAGGraphCounterQueryTypeSubgraphs:
+            return data.subgraphs;
+        case OAGGraphCounterQueryTypeCreatedSubgraphs:
+            return data.createdSubgraphs;
         default:
             return 0;
     }
@@ -214,16 +236,20 @@ void OAGGraphSetNeedsUpdate(OAGGraphRef graph) {
     if (graph->context.isInvalid()) {
         OAG::precondition_failure("invalidated graph");
     }
-    // graph->context->set_needs_update();
+    graph->context.set_needs_update();
 }
 
+// A subgraph invalidated while deferring is detached at once, and its attributes are destroyed at the end.
 bool OAGGraphBeginDeferringSubgraphInvalidation(OAGGraphRef graph) {
-    // TODO
-    return false;
+    if (graph->context.isInvalid()) {
+        OAG::precondition_failure("invalidated graph");
+    }
+    return OAGAttributesBeginDeferral(graph->context.get_graph());
 }
 
+// The graph may have been invalidated since the matching begin.
 void OAGGraphEndDeferringSubgraphInvalidation(OAGGraphRef graph, bool was_deferring) {
-    // TODO
+    if (!was_deferring) OAGAttributesEndDeferral(graph->context.get_graph());
 }
 
 #if OAG_TARGET_OS_DARWIN

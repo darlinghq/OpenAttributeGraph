@@ -222,6 +222,7 @@ private struct WritingRule: StatefulRule {
 /// How the input changes after its reader has skipped it twice.
 private enum Change: CaseIterable {
     case ownStore, storeOfAnAddedInput, assignment, assignmentFromANestedRule, partAssignment, ownPartWrite
+    case assignmentInAnUpdate
 }
 
 /// Reads `input` only in its first run and while `trigger` is as in the run before, and keeps what it got.
@@ -574,6 +575,10 @@ struct ReadRecorderTests {
                 input.value = Pair(first: 0, second: 100)
             case .partAssignment:
                 second.value = 100
+            case .assignmentInAnUpdate:
+                AnyRuleContext(attribute: input.identifier).update {
+                    input.value = Pair(first: 0, second: 100)
+                }
             default:
                 // The change of the trigger, which the rule read first, runs the rule before the input runs.
                 source.value = 2
