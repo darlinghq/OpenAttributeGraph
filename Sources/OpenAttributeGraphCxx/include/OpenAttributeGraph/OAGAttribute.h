@@ -163,13 +163,20 @@ OAG_EXPORT
 OAG_REFINED_FOR_SWIFT
 _Nullable OAGSubgraphRef OAGGraphGetAttributeSubgraph2(OAGAttribute attribute) OAG_SWIFT_NAME(getter:OAGAttribute.subgraph2(self:));
 
+// The value of the rule `body`, kept in an attribute that equal bodies share: one per subgraph of `attribute`, the owner,
+// or per current subgraph if that is nil. The pointer is that of any read: good until the rule runs again or the graph
+// goes. `makeIndex` is called only if there is no such attribute yet.
 OAG_EXPORT
 OAG_REFINED_FOR_SWIFT
-const void * OAGGraphReadCachedAttribute(long hashValue, OAGTypeID bodyType, const void *bodyPointer, OAGTypeID valueType, OAGCachedValueOptions options, OAGAttribute attribute, bool unknown/*, ...*/);
+const void * OAGGraphReadCachedAttribute(long hashValue, OAGTypeID bodyType, const void *bodyPointer, OAGTypeID valueType, OAGCachedValueOptions options, OAGAttribute attribute,
+    OAGChangedValueFlags *changedValueFlags,
+    long (* makeIndex)(const void * _Nullable context OAG_SWIFT_CONTEXT, OAGGraphContextRef _Nullable graphContext) OAG_SWIFT_CC(swift),
+    const void * _Nullable context);
 
 OAG_EXPORT
 OAG_REFINED_FOR_SWIFT
-const void * _Nullable OAGGraphReadCachedAttributeIfExists(long hashValue, OAGTypeID bodyType, const void *bodyPointer, OAGTypeID valueType, OAGCachedValueOptions options, OAGAttribute attribute, bool unknown);
+const void * _Nullable OAGGraphReadCachedAttributeIfExists(long hashValue, OAGTypeID bodyType, const void *bodyPointer, OAGTypeID valueType, OAGCachedValueOptions options, OAGAttribute attribute,
+    OAGChangedValueFlags *changedValueFlags);
 
 OAG_EXPORT
 OAG_REFINED_FOR_SWIFT
