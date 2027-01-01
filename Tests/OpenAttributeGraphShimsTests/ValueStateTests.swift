@@ -76,6 +76,23 @@ struct ValueStateTests {
         }
     }
 
+    // Nothing reads the external attribute: its state alone is asked for.
+    @Test
+    func aSetExternalValueIsDirtyAgainAfterItsInputChanges() {
+        withSubgraph {
+            let input = Attribute(value: 1)
+            let external = Attribute(value: 3)
+            external.addInput(input, token: 0)
+            #expect(!external.valueState.contains(.dirty))
+            input.value = 2
+            #expect(external.valueState.contains(.dirty))
+            external.value = 9
+            #expect(!external.valueState.contains(.dirty))
+            input.value = 3
+            #expect(external.valueState.contains(.dirty))
+        }
+    }
+
     @Test
     func aRuleIsOfTheMainThreadByDefault() {
         withSubgraph {

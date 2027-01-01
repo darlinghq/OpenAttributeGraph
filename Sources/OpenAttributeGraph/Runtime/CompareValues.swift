@@ -34,3 +34,15 @@ extension ComparisonOptions {
         self.init(rawValue: numericCast(mode.rawValue))
     }
 }
+
+// GUESS: Apple's values are compiled into its clients and are not measured. Only their order is assumed.
+extension ComparisonPriority {
+    @_alwaysEmitIntoClient
+    public static var low: ComparisonPriority { ComparisonPriority(rawValue: 0) }
+
+    @_alwaysEmitIntoClient
+    public static var `default`: ComparisonPriority { ComparisonPriority(rawValue: 1) }
+
+    @_alwaysEmitIntoClient
+    public static var high: ComparisonPriority { ComparisonPriority(rawValue: 2) }
+}

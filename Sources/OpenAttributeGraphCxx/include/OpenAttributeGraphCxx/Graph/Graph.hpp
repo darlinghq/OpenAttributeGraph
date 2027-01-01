@@ -6,11 +6,14 @@
 #ifndef Graph_hpp
 #define Graph_hpp
 
+#include <OpenAttributeGraph/OAGAttribute.h>
 #include <OpenAttributeGraph/OAGBase.h>
 #include <OpenAttributeGraph/OAGGraph.h>
 #include <OpenAttributeGraph/OAGUniqueID.h>
 #include <OpenAttributeGraph/Private/CFRuntime.h>
 #include <OpenAttributeGraphCxx/Data/ClosureFunction.hpp>
+#include <atomic>
+#include <vector>
 
 OAG_ASSUME_NONNULL_BEGIN
 
@@ -19,18 +22,34 @@ OAG_ASSUME_NONNULL_BEGIN
 #endif /* OAG_OBJC_FOUNDATION */
 
 namespace OAG {
+// The invalidated attributes of one graph that wait to be destroyed. Guarded by the attribute lock. Graphs are never
+// freed, so a use may hold it after the graph is released.
+struct DestructionQueue {
+    // Threads that have used the graph in a use that has not ended yet.
+    uint32_t holds = 0;
+    bool pending = false;
+    // One thread is destroying, or has passed it to a main thread handler.
+    bool destroying = false;
+    bool handingOver = false;
+    // Records of subgraph trees that go with the attributes, and the graph whose deferral keeps them.
+    std::vector<uint64_t> trees;
+    const class Graph * _Nullable graph = nullptr;
+};
+
 class Graph final {
 public:
     class Context final {
     private:
+        friend class Graph;
         Graph * _Nullable _graph;
         const void * _Nullable _context;
         OAGUniqueID _id;
         ClosureFunction<void, OAGAttribute> _invalidation_callback;
         ClosureFunction<void> _update_callback;
-        uint64_t unknown1;
-        uint32_t unknown2;
-        uint32_t unknown3;
+        // An update was asked for and no transaction of the graph has started since.
+        std::atomic<uint64_t> _needsUpdate;
+        // In mach time; UINT64_MAX is none.
+        std::atomic<uint64_t> _deadline;
         bool _isInvalid;
     public:
         static Context &from_cf(OAGGraphRef graph) OAG_NOEXCEPT;
@@ -41,6 +60,20 @@ public:
 
         OAGUniqueID get_id() const OAG_NOEXCEPT {
             return _id;
+        }
+
+        void set_needs_update() OAG_NOEXCEPT;
+
+        bool needs_update() const OAG_NOEXCEPT {
+            return _needsUpdate != 0;
+        }
+
+        uint64_t get_deadline() const OAG_NOEXCEPT {
+            return _deadline;
+        }
+
+        void set_deadline(uint64_t deadline) OAG_NOEXCEPT {
+            _deadline = deadline;
         }
         
         OAG_INLINE OAG_CONSTEXPR
@@ -94,38 +127,71 @@ public:
     #endif
 private:
     static pthread_key_t _current_update_key;
-    uint64_t _counter_4 = 0;
-    uint32_t _counter_8 = 0;
-    uint64_t _counter_0 = 0;
-    bool _counter_9 = false;
-    uint64_t _counter_5 = 0;
-    uint64_t _counter_1 = 0;
-    uint64_t _counter_2 = 0;
-    uint64_t _counter_10 = 0;
-    uint64_t _counter_3 = 0;
+    // The contexts that share this graph.
+    std::vector<Context *> _contexts;
 public:
+    // A rule evaluation, subgraph update or update callback on this thread, linked to the outer one.
+    // OAGGraphClearUpdate sets the low bit of the thread's pointer to hide them from reads; they still count as updating.
+    class UpdateScope final {
+    public:
+        // `ref` is null once released. With `counts` false, the scope starts no transaction. `keep` is what the caller
+        // reads, which an update callback may invalidate.
+        UpdateScope(Graph * _Nullable graph, OAGGraphRef _Nullable ref, bool counts = true,
+                    OAGAttribute keep = OAGAttributeNil) OAG_NOEXCEPT;
+        ~UpdateScope() OAG_NOEXCEPT;
+        UpdateScope(const UpdateScope &) = delete;
+        UpdateScope &operator=(const UpdateScope &) = delete;
+        // Set for a rule run: a cancel inside is its own. A callback or a transaction passes it to the run around it.
+        bool catches_cancel = false;
+        bool cancelled = false;
+    private:
+        friend class Graph;
+        const Graph * _Nullable _graph;
+        const Context * _Nullable _context;
+        void * _Nullable _previous;
+    };
+
+    const OAGUniqueID id = OAGMakeUniqueID();
+    std::atomic<uint64_t> nodes{0};
+    std::atomic<uint64_t> createdNodes{0};
+    std::atomic<uint64_t> subgraphs{0};
+    std::atomic<uint64_t> createdSubgraphs{0};
+    // Rule reads and subgraph updates with something to do, on a thread that was not already updating the graph.
+    std::atomic<uint64_t> transactions{0};
+    std::atomic<uint64_t> updates{0};
+    std::atomic<uint64_t> changes{0};
+    std::atomic<uint64_t> mainThreadUpdates{0};
+    // True while a context of this graph needs an update.
+    std::atomic<bool> needsUpdate{false};
+    // Only used by the attributes, under their lock.
+    bool deferringSubgraphInvalidation = false;
+    // The number of the latest such deferral.
+    uint64_t deferrals = 0;
+    DestructionQueue destruction;
+
+    bool has_contexts() const OAG_NOEXCEPT;
+    uint64_t earliest_deadline() const OAG_NOEXCEPT;
+    // False outside an update.
+    static bool deadline_passed() OAG_NOEXCEPT;
+    // What a cancel on this thread sets: the flag of the innermost rule run, else of the innermost update. Null outside.
+    static bool * _Nullable cancel_flag() OAG_NOEXCEPT;
+
     #if OAG_OBJC_FOUNDATION
     static CFTypeRef description(const Graph * _Nullable graph, NSDictionary* dic);
     #endif /* OAG_OBJC_FOUNDATION */
     
     // MARK: - pthread related
     
-    OAG_INLINE OAG_CONSTEXPR
+    static void make_keys() OAG_NOEXCEPT;
+
+    // Runs the update callbacks of the contexts that asked for an update, under a use that keeps `keep`.
+    void deliver_needs_update(OAGAttribute keep) OAG_NOEXCEPT;
+
+    OAG_INLINE
     const static pthread_key_t& current_key() OAG_NOEXCEPT {
+        make_keys();
         return _current_update_key;
     }
-
-    // A rule evaluation on this thread. OAGGraphClearUpdate sets the low bit of the thread's pointer to it, which hides
-    // it from reads.
-    class UpdateScope final {
-    public:
-        UpdateScope() OAG_NOEXCEPT;
-        ~UpdateScope() OAG_NOEXCEPT;
-        UpdateScope(const UpdateScope &) = delete;
-        UpdateScope &operator=(const UpdateScope &) = delete;
-    private:
-        void * _Nullable _previous;
-    };
 
     // True while OAGGraphClearUpdate hides the innermost update of this thread.
     static bool updates_are_hidden() OAG_NOEXCEPT;
@@ -147,51 +213,6 @@ public:
 
     const bool thread_is_updating() const OAG_NOEXCEPT;
     const bool is_context_updating(const OAG::Graph::Context&) const OAG_NOEXCEPT;
-    
-    OAG_INLINE OAG_CONSTEXPR
-    const uint64_t get_counter_4() const OAG_NOEXCEPT {
-        return _counter_4;
-    }
-    
-    OAG_INLINE OAG_CONSTEXPR
-    const uint32_t get_counter_8() const OAG_NOEXCEPT {
-        return _counter_8;
-    }
-    
-    OAG_INLINE OAG_CONSTEXPR
-    const uint64_t get_counter_0() const OAG_NOEXCEPT {
-        return _counter_0;
-    }
-    
-    OAG_INLINE OAG_CONSTEXPR
-    const bool get_counter_9() const OAG_NOEXCEPT {
-        return _counter_9;
-    }
-    
-    OAG_INLINE OAG_CONSTEXPR
-    const uint64_t get_counter_5() const OAG_NOEXCEPT {
-        return _counter_5;
-    }
-    
-    OAG_INLINE OAG_CONSTEXPR
-    const uint64_t get_counter_1() const OAG_NOEXCEPT {
-        return _counter_1;
-    }
-    
-    OAG_INLINE OAG_CONSTEXPR
-    const uint64_t get_counter_2() const OAG_NOEXCEPT {
-        return _counter_2;
-    }
-    
-    OAG_INLINE OAG_CONSTEXPR
-    const uint64_t get_counter_10() const OAG_NOEXCEPT {
-        return _counter_10;
-    }
-    
-    OAG_INLINE OAG_CONSTEXPR
-    const uint64_t get_counter_3() const OAG_NOEXCEPT {
-        return _counter_3;
-    }
 }; /* Graph */
 } /* OAG */
 

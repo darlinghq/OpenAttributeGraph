@@ -4,6 +4,37 @@
 
 import Testing
 
+private final class RuleLog {
+    var wasModified: [Bool] = []
+    var counts: [UInt64] = []
+}
+
+private struct RecordingRule: StatefulRule {
+    typealias Value = Int
+
+    let source: Attribute<Int>
+    let log: RuleLog
+
+    mutating func updateValue() {
+        log.wasModified.append(AnyAttribute.currentWasModified)
+        value = source.value
+    }
+}
+
+private struct CountingRule: Rule {
+    let graph: Graph
+    let source: Attribute<Int>
+    let log: RuleLog
+
+    var value: Int {
+        log.counts = [
+            graph.counter(for: .threadUpdating),
+            Graph.withoutUpdate { graph.counter(for: .threadUpdating) },
+        ]
+        return source.value
+    }
+}
+
 // *** Program crashed: Bad pointer dereference at 0x0000000ffff9400a ***
 // swift-testing framework will crash here on Linux
 // Report to upstream for investigation when we bump to 5.10
@@ -105,7 +136,7 @@ struct AnyAttributeCompatibilityTests {
     @Test
     func subgraph() {
         let identifier = Attribute(value: 0).identifier
-        #expect(identifier.subgraph2 != nil)
+        #expect(identifier.subgraphOrNil != nil)
     }
 
     @Test
@@ -113,7 +144,34 @@ struct AnyAttributeCompatibilityTests {
         let value = Attribute(value: 0)
         value.value = 3
         #expect(AnyAttribute.currentWasModified == false)
-        // TODO: currentWasModified true logic test case
+    }
+
+    @Test
+    func wasModifiedInRule() {
+        let log = RuleLog()
+        let source = Attribute(value: 1)
+        let rule = Attribute(RecordingRule(source: source, log: log))
+        #expect(rule.value == 1)
+        source.value = 2
+        #expect(rule.value == 2)
+        rule.identifier.mutateBody(as: RecordingRule.self, invalidating: true) { _ in }
+        #expect(rule.value == 2)
+        source.value = 3
+        #expect(rule.value == 3)
+        #expect(log.wasModified == [false, false, true, false])
+    }
+
+    @Test
+    func threadUpdatingInRule() {
+        let graph = Graph()
+        Subgraph(graph: graph).apply {
+            let log = RuleLog()
+            let source = Attribute(value: 1)
+            let rule = Attribute(CountingRule(graph: graph, source: source, log: log))
+            #expect(rule.value == 1)
+            // GUESS: inside withoutUpdate macOS was not measured.
+            #expect(log.counts.count == 2 && !log.counts.contains(0))
+        }
     }
     #endif
 }
