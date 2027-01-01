@@ -6,6 +6,8 @@
 #define OAGTrace_h
 
 #include <OpenAttributeGraph/OAGBase.h>
+#include <OpenAttributeGraph/OAGComparison.h>
+#include <OpenAttributeGraph/OAGTypeID.h>
 #include <OpenAttributeGraph/OAGGraph.h>
 
 OAG_ASSUME_NONNULL_BEGIN
@@ -17,7 +19,13 @@ typedef OAG_ENUM(uint64_t, OAGTraceEvents) {
     OAGTraceEventsCompareFailed = 4,
 } OAG_SWIFT_NAME(TraceEvents);
 
+// Called: begin_trace, end_trace, destroy_graph, custom_event, named_event, named_event_enabled. Never: all others.
+// There is no OAGGraphPrepareTrace, so nothing replays what a graph already holds.
 typedef struct OAGTrace {
+    // The level: the struct may end after the callbacks it names, and none beyond is read. 0: up to destroy_graph,
+    // 1 (Custom): up to custom_event, 2 (Named) and more: up to named_event_enabled.
+    // Assumed, as it was asked at level 4 with one trace only: that level 2 names named_event_enabled, and that the yes
+    // of any trace counts.
     OAGTraceEvents events;
 
     void (*_Nullable begin_trace)(void *_Nullable context, OAGGraphRef graph);
@@ -68,9 +76,10 @@ typedef struct OAGTrace {
 
     void (*_Nullable custom_event)(void *_Nullable context, OAGGraphRef graph, const char *event_name, const void *value,
                                    OAGTypeID type);
+    // Unconfirmed: `data` and `arg6`.
     void (*_Nullable named_event)(void *_Nullable context, OAGGraphRef graph, uint32_t eventID, uint32_t eventArgCount,
                                   const void *eventArgs, CFDataRef data, uint32_t arg6);
-    bool (*_Nullable named_event_enabled)(void *_Nullable context);
+    bool (*_Nullable named_event_enabled)(void *_Nullable context, uint32_t eventID);
 
     void (*_Nullable set_deadline)(void *_Nullable context);
     void (*_Nullable passed_deadline)(void *_Nullable context);

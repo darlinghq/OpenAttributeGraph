@@ -22,17 +22,21 @@ struct InvalidationCostTests {
         withExtendedLifetime((graph, subgraph)) { subgraph.apply(body) }
     }
 
-    /// The shortest of several times that `changes` changes of `source` take.
-    private nonisolated func cost(of source: Attribute<Int>, changes: Int) -> Duration {
+    /// The shortest of several times that `changes` changes of `source` take. The rules are read after each one,
+    /// outside the measured time, so that the next change finds them current.
+    private nonisolated func cost(
+        of source: Attribute<Int>, changes: Int, reading rules: [Attribute<Int>]
+    ) -> Duration {
         let clock = ContinuousClock()
         var next = source.value
         return (0 ..< 5).map { _ in
-            clock.measure {
-                for _ in 0 ..< changes {
-                    next += 1
-                    source.value = next
-                }
+            var total = Duration.zero
+            for _ in 0 ..< changes {
+                next += 1
+                total += clock.measure { source.value = next }
+                for rule in rules { _ = rule.value }
             }
+            return total
         }.min()!
     }
 
@@ -42,11 +46,11 @@ struct InvalidationCostTests {
             let source = Attribute(value: 0)
             let rules = (0 ..< 20).map { _ in Attribute(IncrementRule(source: source)) }
             #expect(rules.allSatisfy { $0.value == 1 })
-            let small = cost(of: source, changes: 200)
+            let small = cost(of: source, changes: 200, reading: rules)
             for index in 0 ..< 40_000 {
                 _ = Attribute(value: index)
             }
-            let large = cost(of: source, changes: 200)
+            let large = cost(of: source, changes: 200, reading: rules)
             print("200 changes: \(small) in a small graph, \(large) with 40000 more attributes")
             #expect(large < small * 10)
             #expect(rules.allSatisfy { $0.value == source.value + 1 })
@@ -61,7 +65,7 @@ struct InvalidationCostTests {
                 let rules = (0 ..< count).map { _ in Attribute(IncrementRule(source: source)) }
                 #expect(rules.allSatisfy { $0.value == 1 })
                 // As many rules reached in every measurement, so that a pause weighs the same in each.
-                let result = cost(of: source, changes: 8000 / count)
+                let result = cost(of: source, changes: 8000 / count, reading: rules)
                 #expect(rules.allSatisfy { $0.value == source.value + 1 })
                 return result
             }
@@ -69,6 +73,33 @@ struct InvalidationCostTests {
             let many = costOfReaching(8000)
             print("8000 rules reached: \(few) with 200 per change, \(many) with 8000 per change")
             #expect(many < few * 8)
+        }
+    }
+
+    @Test
+    func readingAStaleRuleCostsTheSameWithALongChainBehindIt() {
+        inSubgraph {
+            func costOfReading(behind length: Int) -> Duration {
+                let source = Attribute(value: 0)
+                let heads = (0 ..< 100).map { _ in Attribute(IncrementRule(source: source)) }
+                var chain = [Attribute(TotalRule(sources: heads))]
+                for _ in 1 ..< length {
+                    chain.append(Attribute(IncrementRule(source: chain.last!)))
+                }
+                // In the order of creation, so that no read nests deeply.
+                for rule in chain { _ = rule.value }
+                let clock = ContinuousClock()
+                return (1 ... 5).map { change in
+                    source.value = change
+                    return clock.measure {
+                        #expect(heads.allSatisfy { $0.value == change + 1 })
+                    }
+                }.min()!
+            }
+            let short = costOfReading(behind: 200)
+            let long = costOfReading(behind: 10000)
+            print("100 rules read: \(short) with 200 rules behind them, \(long) with 10000")
+            #expect(long < short * 8)
         }
     }
 
@@ -95,4 +126,10 @@ private struct SumRule: Rule {
     let second: Attribute<Int>
 
     var value: Int { first.value + second.value }
+}
+
+private struct TotalRule: Rule {
+    let sources: [Attribute<Int>]
+
+    var value: Int { sources.reduce(0) { $0 + $1.value } }
 }

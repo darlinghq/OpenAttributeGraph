@@ -12,6 +12,7 @@ private final class Log {
     var threads: [pthread_t] = []
     var evaluations = 0
     var wasModified: [Bool] = []
+    var wasModifiedAfterRun: [Bool] = []
 }
 
 private struct IncrementRule: StatefulRule {
@@ -28,6 +29,8 @@ private struct IncrementRule: StatefulRule {
 
 private struct WasModifiedRule: StatefulRule {
     typealias Value = Int
+
+    static var flags: Flags { .mainThread }
 
     @Attribute var source: Int
     let log: Log
@@ -149,6 +152,7 @@ struct RuleEvaluationTests {
         let graph = Graph()
         let otherGraph = Graph()
         let subgraph = Subgraph(graph: graph)
+        defer { withExtendedLifetime(subgraph) {} }
         let otherSubgraph = Subgraph(graph: otherGraph)
         var handled = 0
         subgraph.apply {
@@ -226,7 +230,7 @@ struct RuleEvaluationTests {
     }
 
     @Test
-    func currentWasModifiedIsSetWhenAnEvaluatedRuleIsStale() {
+    func currentWasModifiedIsSetOnlyAfterTheBodyWasMutated() {
         let graph = Graph()
         let subgraph = Subgraph(graph: graph)
         subgraph.apply {
@@ -237,9 +241,60 @@ struct RuleEvaluationTests {
             #expect(rule.value == 1)
             source.value = 2
             #expect(rule.value == 2)
+            rule.identifier.mutateBody(as: WasModifiedRule.self, invalidating: true) { _ in }
+            #expect(rule.value == 2)
+            source.value = 3
+            #expect(rule.value == 3)
 
-            // The first evaluation has no earlier value to be stale; the one after the input changed does.
-            #expect(log.wasModified == [false, true])
+            #expect(log.wasModified == [false, false, true, false])
+        }
+    }
+
+    @Test
+    func theThreadOfTheHandlerSeesWhetherTheRuleWasModified() {
+        let graph = Graph()
+        let subgraph = Subgraph(graph: graph)
+        subgraph.apply {
+            let log = Log()
+            let source = Attribute(value: 1)
+            let rule = Attribute(WasModifiedRule(source: source, log: log))
+            graph.withMainThreadHandler({ run in
+                runOnAnotherThread {
+                    run()
+                    log.wasModifiedAfterRun.append(AnyAttribute.currentWasModified)
+                }
+            }) {
+                #expect(rule.value == 1)
+                rule.identifier.mutateBody(as: WasModifiedRule.self, invalidating: true) { _ in }
+                #expect(rule.value == 1)
+                source.value = 2
+                #expect(rule.value == 2)
+            }
+
+            #expect(log.wasModified == [false, true, false])
+            #expect(!log.wasModifiedAfterRun.isEmpty && !log.wasModifiedAfterRun.contains(true))
+        }
+    }
+
+    @Test
+    func theUpdateFunctionIsMadeOnce() {
+        let graph = Graph()
+        withExtendedLifetime(graph) {
+            Subgraph(graph: graph).apply {
+                var made = 0
+                let attribute = withUnsafePointer(to: BareBody()) { body in
+                    Attribute<Int>(body: body, value: nil, flags: []) {
+                        made += 1
+                        return { _, _ in withUnsafePointer(to: 3) { Graph.setOutputValue($0) } }
+                    }
+                }
+                #expect(attribute.value == 3)
+                attribute.invalidateValue()
+                #expect(attribute.value == 3)
+                #expect(made == 1)
+            }
         }
     }
 }
+
+private struct BareBody: _AttributeBody {}

@@ -21,7 +21,7 @@ public struct AnyOptionalAttribute {
         identifier = attribute ?? .nil
     }
 
-    init(_ weakAttribute: AnyWeakAttribute) {
+    public init(_ weakAttribute: AnyWeakAttribute) {
         identifier = __OAGWeakAttributeGetAttribute(weakAttribute)
     }
 

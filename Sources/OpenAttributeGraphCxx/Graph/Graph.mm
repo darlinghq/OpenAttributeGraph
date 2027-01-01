@@ -11,12 +11,12 @@
 
 void OAG::Graph::write_to_file(const Graph * _Nullable graph, const char * _Nullable name, uint8_t options) OAG_NOEXCEPT {
     @autoreleasepool {
-        NSDictionary <NSString *, id> *options_dict = @{
+        NSDictionary <NSString *, ::id> *options_dict = @{
             (__bridge NSString *)OAGDescriptionFormat: (__bridge NSString *)OAGDescriptionFormatDictionary,
             (__bridge NSString *)OAGDescriptionIncludeValues: @((options & 1) == 0),
             (__bridge NSString *)OAGDescriptionAllGraphs: @(graph == nil)
         };
-        NSString *description = (__bridge NSString *)Graph::description(graph, options_dict);
+        ::id description = (__bridge ::id)Graph::description(graph, options_dict);
         if (description == nil) {
             return;
         }
@@ -31,7 +31,8 @@ void OAG::Graph::write_to_file(const Graph * _Nullable graph, const char * _Null
         BOOL success = YES;
         if ([file_path.pathExtension isEqualToString:@"ag-gzon"]) {
             gzFile file = gzopen(file_path.fileSystemRepresentation, "wb");
-            if (file != NULL) {
+            success = file != NULL;
+            if (success) {
                 const char *bytes = (const char *)[data bytes];
                 NSUInteger remaining = [data length];
                 while (remaining != 0) {
@@ -43,7 +44,8 @@ void OAG::Graph::write_to_file(const Graph * _Nullable graph, const char * _Null
                     bytes += bytes_written;
                     remaining -= bytes_written;
                 }
-                gzclose(file);
+                // Writes what is still buffered.
+                success = gzclose(file) == Z_OK && success;
             }
         } else {
             success = [data writeToFile:file_path options:0 error:&error];
@@ -51,7 +53,8 @@ void OAG::Graph::write_to_file(const Graph * _Nullable graph, const char * _Null
         if (success) {
             fprintf(stderr, "Wrote graph data to \"%s\".\n", file_path.UTF8String);
         } else {
-            fprintf(stderr, "Unable to write to \"%s\": %s\n", file_path.UTF8String, error.description.UTF8String);
+            fprintf(stderr, "Unable to write to \"%s\": %s\n", file_path.UTF8String,
+                    error.description.UTF8String ?: "cannot compress to this file");
         }
     }
 }
