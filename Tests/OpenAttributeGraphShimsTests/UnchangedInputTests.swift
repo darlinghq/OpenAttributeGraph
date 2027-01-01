@@ -310,4 +310,86 @@ struct UnchangedInputTests {
             #expect(count.value == 1)
         }
     }
+
+    @Test
+    func aFlaggedRuleFoundUnchangedRunsForALaterChange() {
+        withGraph { _, root in
+            var runs = 0
+            let flags = AnyAttribute.Flags(rawValue: 1)
+            let source = Attribute(value: 1)
+            let middle = Attribute(BodyRule { source.value / 10 })
+            let rule = Attribute(BodyRule { () -> Int in
+                runs += 1
+                return middle.value
+            })
+            rule.flags = flags
+            root.update(flags: flags)
+            source.value = 2
+            root.update(flags: flags)
+            #expect(!root.isDirty(flags: flags))
+            #expect(runs == 1)
+            source.value = 20
+            #expect(root.isDirty(flags: flags))
+            root.update(flags: flags)
+            #expect(!root.isDirty(flags: flags))
+            #expect(runs == 2)
+            #expect(rule.value == 2)
+        }
+    }
+
+    @Test
+    func invalidatingAllValuesRunsAMarkedRule() {
+        withGraph { graph, _ in
+            var runs = 0
+            let source = Attribute(value: 1)
+            let middle = Attribute(BodyRule { source.value / 10 })
+            let rule = Attribute(BodyRule { () -> Int in
+                runs += 1
+                return middle.value
+            })
+            #expect(rule.value == 0)
+            source.value = 2
+            graph.invalidateAllValues()
+            #expect(rule.value == 0)
+            #expect(runs == 2)
+        }
+    }
+
+    /// The record of the read goes with the attribute, so the change has to be remembered. Not run on macOS.
+    @Test
+    func aChangedInputThatIsDestroyedStillRunsTheRule() {
+        let graph = Graph()
+        let root = Subgraph(graph: graph)
+        let child = Subgraph(graph: graph)
+        root.addChild(child)
+        let input = child.apply { Attribute(value: 1) }
+        let rule = root.apply { Attribute(BodyRule { input.value }) }
+        #expect(rule.value == 1)
+        input.value = 2
+        child.invalidate()
+        #expect(rule.value == 2)
+        withExtendedLifetime(graph) {}
+    }
+
+    /// The rule of the first input invalidates the subgraph of the second one, which the check reads next.
+    @Test
+    func anInputInvalidatedDuringTheCheckIsStillThereForTheRun() {
+        let graph = Graph()
+        let root = Subgraph(graph: graph)
+        let child = Subgraph(graph: graph)
+        root.addChild(child)
+        let source = root.apply { Attribute(value: 1) }
+        let second = child.apply { Attribute(BodyRule { source.value }) }
+        let first = root.apply {
+            Attribute(BodyRule { () -> Int in
+                if source.value == 2 { child.invalidate() }
+                return source.value / 10
+            })
+        }
+        let rule = root.apply { Attribute(BodyRule { first.value * 100 + second.value }) }
+        #expect(rule.value == 1)
+        source.value = 2
+        #expect(rule.value == 2)
+        withExtendedLifetime(graph) {}
+    }
 }

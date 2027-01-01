@@ -81,6 +81,12 @@ private struct OwnerRule: StatefulRule {
     }
 }
 
+private struct DoubleRule: Rule, Hashable {
+    let source: Attribute<Int>
+
+    var value: Int { source.value * 2 }
+}
+
 private struct Layout {
     var owner: AnyAttribute
     var child: Attribute<Layout>?
@@ -222,6 +228,7 @@ private struct WritingRule: StatefulRule {
 /// How the input changes after its reader has skipped it twice.
 private enum Change: CaseIterable {
     case ownStore, storeOfAnAddedInput, assignment, assignmentFromANestedRule, partAssignment, ownPartWrite
+    case assignmentInAnUpdate
 }
 
 /// Reads `input` only in its first run and while `trigger` is as in the run before, and keeps what it got.
@@ -574,6 +581,10 @@ struct ReadRecorderTests {
                 input.value = Pair(first: 0, second: 100)
             case .partAssignment:
                 second.value = 100
+            case .assignmentInAnUpdate:
+                AnyRuleContext(attribute: input.identifier).update {
+                    input.value = Pair(first: 0, second: 100)
+                }
             default:
                 // The change of the trigger, which the rule read first, runs the rule before the input runs.
                 source.value = 2
@@ -585,6 +596,35 @@ struct ReadRecorderTests {
             }
             let marksTwice = [.storeOfAnAddedInput, .assignmentFromANestedRule, .ownPartWrite].contains(change)
             #expect(rule.value == (marksTwice ? 5 : 4))
+        }
+        withExtendedLifetime(graph) {}
+    }
+
+    @Test
+    func aSparedReaderHearsOfTheNextChangeFromOutside() {
+        let graph = Graph()
+        Subgraph(graph: graph).apply {
+            let switches = Switches()
+            let source = Attribute(value: 1)
+            let trigger = Attribute(value: 1)
+            let input = Attribute(WritingRule(source: source, switches: switches))
+            let second: Attribute<Int> = input[offset: { .of(&$0.second) }]
+            let rule = Attribute(SwitchedRule(trigger: trigger, input: second, switches: switches, log: Log()))
+            #expect(rule.value == 1)
+            switches.reads = false
+            for value in 2 ... 3 {
+                trigger.value = value
+                #expect(rule.value == value)
+            }
+            source.value = 2
+            trigger.value = 4
+            #expect(rule.value == 4)
+            // The input's own store spares the reader.
+            _ = input.value
+            #expect(rule.value == 4)
+
+            input.value = Pair(first: 0, second: 100)
+            #expect(rule.value == 5)
         }
         withExtendedLifetime(graph) {}
     }
@@ -781,29 +821,83 @@ struct ReadRecorderTests {
     }
 
     @Test
+    func aCachedReadIsAnInputOfTheReaderNotTheOwner() {
+        let graph = Graph()
+        Subgraph(graph: graph).apply {
+            let log = Log()
+            let source = Attribute(value: 1)
+            let owner = Attribute(BodyRule {
+                log.owner += 1
+                return log.owner
+            })
+            let reader = Attribute(BodyRule {
+                log.child += 1
+                return DoubleRule(source: source).cachedValue(owner: owner.identifier)
+            })
+            #expect(owner.value == 1)
+            #expect(reader.value == 2)
+
+            source.value = 3
+            #expect(owner.value == 1)
+            #expect(reader.value == 6)
+            #expect(log.child == 2)
+        }
+        withExtendedLifetime(graph) {}
+    }
+
+    @Test
+    func aCachedReadThatFindsOneIsAnInputOfTheReaderNotTheOwner() {
+        let graph = Graph()
+        Subgraph(graph: graph).apply {
+            let log = Log()
+            let source = Attribute(value: 1)
+            let creator = Attribute(value: 0)
+            let owner = Attribute(BodyRule {
+                log.owner += 1
+                return log.owner
+            })
+            #expect(DoubleRule(source: source).cachedValue(owner: creator.identifier) == 2)
+            let reader = Attribute(BodyRule {
+                log.child += 1
+                return DoubleRule(source: source).cachedValueIfExists(owner: owner.identifier) ?? -1
+            })
+            #expect(owner.value == 1)
+            #expect(reader.value == 2)
+
+            source.value = 3
+            #expect(owner.value == 1)
+            #expect(reader.value == 6)
+            #expect(log.child == 2)
+        }
+        withExtendedLifetime(graph) {}
+    }
+
+    @Test
     func aReadInsideWithoutUpdateIsNoInput() {
         let graph = Graph()
         Subgraph(graph: graph).apply {
             let log = Log()
             let shown = Attribute(value: 10)
             let hidden = Attribute(value: 1)
+            let cached = Attribute(value: 1)
             let weakly = Attribute(value: 100)
             let weakReference = WeakAttribute(weakly)
             let rule = Attribute(BodyRule {
                 log.owner += 1
                 return shown.value + Graph.withoutUpdate {
-                    hidden.value + (weakReference.value ?? 0)
+                    hidden.value + DoubleRule(source: cached).cachedValue(owner: nil) + (weakReference.value ?? 0)
                 }
             })
-            #expect(rule.value == 111)
+            #expect(rule.value == 113)
 
             hidden.value = 2
+            cached.value = 3
             weakly.value = 200
-            #expect(rule.value == 111)
+            #expect(rule.value == 113)
             #expect(log.owner == 1)
 
             shown.value = 20
-            #expect(rule.value == 222)
+            #expect(rule.value == 228)
         }
         withExtendedLifetime(graph) {}
     }

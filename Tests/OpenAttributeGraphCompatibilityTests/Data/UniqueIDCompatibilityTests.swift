@@ -8,6 +8,7 @@ struct UniqueIDCompatibilityTests {
     @Test
     func uniqueID() throws {
         let initialID = makeUniqueID()
-        #expect(makeUniqueID() == initialID + 1)
+        // Not the next one: a graph made on another thread can take that.
+        #expect(makeUniqueID() > initialID)
     }
 }
