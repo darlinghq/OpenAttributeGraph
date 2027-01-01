@@ -209,6 +209,53 @@ struct UnchangedInputTests {
         }
     }
 
+    /// Not run on macOS.
+    @Test
+    func aValueLentToAnIdleRuleKeepsItsChange() {
+        withGraph { _, _ in
+            var runs = 0
+            let source = Attribute(value: 1)
+            let rule = Attribute(BodyRule { () -> Int in
+                runs += 1
+                return 5
+            })
+            _ = rule.value
+            rule.addInput(source, options: [], token: 0)
+            _ = rule.value
+            let before = runs
+            source.value = 2
+            _ = AnyRuleContext(attribute: rule.identifier)[source]
+            _ = rule.value
+            #expect(runs == before + 1)
+        }
+    }
+
+    /// Not run on macOS.
+    @Test
+    func aChangeOfAnUnreadInputDuringTheRunIsKept() {
+        withGraph { _, _ in
+            var runs = 0
+            let source = Attribute(value: 0)
+            let middle = Attribute(BodyRule { source.value / 10 })
+            let added = Attribute(value: 1)
+            let rule = Attribute(BodyRule { () -> Int in
+                runs += 1
+                let value = middle.value
+                if runs == 2 { added.value = 2 }
+                return value
+            })
+            _ = rule.value
+            rule.addInput(added, options: [], token: 0)
+            source.value = 10
+            #expect(rule.value == 1)
+            #expect(runs == 2)
+            // Marks the rule for an input that stays as it is.
+            source.value = 11
+            #expect(rule.value == 1)
+            #expect(runs == 3)
+        }
+    }
+
     @Test
     func aRuleInAMovedSubgraphFollowsItsInput() {
         withGraph { graph, root in
