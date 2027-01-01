@@ -75,6 +75,10 @@ extension StatefulRule {
         RuleContext<Value>(attribute: attribute)
     }
 
+    // GUESS: what Apple compiles into its clients here is not measured, only the bit that the mutation sets.
+    @_alwaysEmitIntoClient
+    public var bodyChanged: Bool { AnyAttribute.current!.valueState.contains(.selfModified) }
+
     public var value: Value {
         unsafeAddress { Graph.outputValue()! }
         nonmutating set { context.value = newValue }

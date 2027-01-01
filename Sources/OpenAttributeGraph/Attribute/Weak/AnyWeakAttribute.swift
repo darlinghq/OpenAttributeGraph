@@ -43,6 +43,5 @@ extension AnyWeakAttribute: Swift.Hashable {
 }
 
 extension AnyWeakAttribute: Swift.CustomStringConvertible {
-    @_alwaysEmitIntoClient
     public var description: String { attribute?.description ?? "nil" }
 }

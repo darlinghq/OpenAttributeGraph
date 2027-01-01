@@ -14,7 +14,7 @@ struct SubgraphReleaseTests {
     private func attributeOfReleasedSubgraph(in graph: Graph) -> AnyAttribute {
         let subgraph = Subgraph(graph: graph)
         let attribute = subgraph.apply { Attribute(value: 7) }
-        #expect(attribute.identifier.subgraph2 === subgraph)
+        #expect(attribute.identifier.subgraphOrNil === subgraph)
         subgraph.invalidate()
         return attribute.identifier
     }
@@ -22,10 +22,21 @@ struct SubgraphReleaseTests {
     @Test
     func anAttributeThatOutlivesItsSubgraphHasNoSubgraph() {
         let graph = Graph()
+        defer { withExtendedLifetime(graph) {} }
         let attribute = attributeOfReleasedSubgraph(in: graph)
-        #expect(attribute.subgraph2 == nil)
+        #expect(attribute.subgraphOrNil == nil)
         // Its value can still be read.
         #expect(Attribute<Int>(identifier: attribute).value == 7)
+    }
+
+    @Test
+    func aTypedAttributeHasTheSameOptionalSubgraph() {
+        let graph = Graph()
+        let subgraph = Subgraph(graph: graph)
+        let attribute = subgraph.apply { Attribute(value: 7) }
+        #expect(attribute.subgraphOrNil === subgraph)
+        let released = attributeOfReleasedSubgraph(in: graph)
+        #expect(Attribute<Int>(identifier: released).subgraphOrNil == nil)
     }
 
     @Test
@@ -34,7 +45,7 @@ struct SubgraphReleaseTests {
         let attribute = attributeOfReleasedSubgraph(in: graph)
         // New subgraphs may be allocated where the released one was.
         let later = (0 ..< 8).map { _ in Subgraph(graph: graph) }
-        #expect(attribute.subgraph2 == nil)
+        #expect(attribute.subgraphOrNil == nil)
         #expect(later.allSatisfy { $0.isValid })
     }
 
@@ -43,7 +54,8 @@ struct SubgraphReleaseTests {
         let graph = Graph()
         let base = attributeOfReleasedSubgraph(in: graph)
         let root = Subgraph(graph: graph)
+        defer { withExtendedLifetime(root) {} }
         let child = root.apply { base.create(offset: 0) }
-        #expect(child.subgraph2 == nil)
+        #expect(child.subgraphOrNil == nil)
     }
 }

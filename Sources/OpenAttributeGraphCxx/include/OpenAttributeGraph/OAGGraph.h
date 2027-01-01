@@ -100,9 +100,47 @@ OAG_EXPORT
 OAG_REFINED_FOR_SWIFT
 const void * _Nullable OAGGraphClearUpdate(void) OAG_SWIFT_NAME(OAGGraphRef.clearUpdate());
 
+// Aborts outside an update and for the attribute being updated.
+OAG_EXPORT
+OAG_REFINED_FOR_SWIFT
+void OAGGraphRegisterDependency(OAGAttribute attribute);
+
+OAG_EXPORT
+OAG_REFINED_FOR_SWIFT
+void OAGGraphWithoutUpdate(void (*function)(const void * _Nullable context OAG_SWIFT_CONTEXT) OAG_SWIFT_CC(swift),
+                           const void * _Nullable context);
+
 OAG_EXPORT
 OAG_REFINED_FOR_SWIFT
 void OAGGraphSetNeedsUpdate(OAGGraphRef graph) OAG_SWIFT_NAME(OAGGraphRef.setNeedsUpdate(self:));
+
+// The deadline of this handle, in mach time; UINT64_MAX is none.
+OAG_EXPORT
+OAG_REFINED_FOR_SWIFT
+void OAGGraphSetDeadline(OAGGraphRef graph, uint64_t deadline);
+
+OAG_EXPORT
+OAG_REFINED_FOR_SWIFT
+uint64_t OAGGraphGetDeadline(OAGGraphRef graph);
+
+// Asks about the graph of the update running on this thread; false outside one.
+OAG_EXPORT
+OAG_REFINED_FOR_SWIFT
+bool OAGGraphHasDeadlinePassed(void);
+
+// The three below abort on a thread that runs no update.
+OAG_EXPORT
+OAG_REFINED_FOR_SWIFT
+void OAGGraphCancelUpdate(void);
+
+// Cancels if the deadline has passed. True if the update is cancelled.
+OAG_EXPORT
+OAG_REFINED_FOR_SWIFT
+bool OAGGraphCancelUpdateIfNeeded(void);
+
+OAG_EXPORT
+OAG_REFINED_FOR_SWIFT
+bool OAGGraphUpdateWasCancelled(void);
 
 #if OAG_TARGET_OS_DARWIN
 OAG_EXPORT

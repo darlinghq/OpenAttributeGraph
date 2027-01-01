@@ -287,7 +287,7 @@ namespace {
 bool blocking_read(int descriptor, void *buf, unsigned long count) {
     ssize_t offset = 0;
     while (offset < count) {
-        ssize_t read_count = read(descriptor, (void *)((char *)buf+offset), count+offset);
+        ssize_t read_count = read(descriptor, (void *)((char *)buf+offset), count-offset);
         if (read_count == 0) {
             return false;
         } else if (read_count < 0) {
@@ -308,7 +308,7 @@ bool blocking_read(int descriptor, void *buf, unsigned long count) {
 bool blocking_write(int descriptor, void *buf, unsigned long count) {
     ssize_t offset = 0;
     while (offset < count) {
-        ssize_t write_count = write(descriptor, (void *)((char *)buf+offset), count+offset);
+        ssize_t write_count = write(descriptor, (void *)((char *)buf+offset), count-offset);
         if (write_count == 0) {
             return false;
         } else if (write_count < 0) {
@@ -370,8 +370,10 @@ void OAG::DebugServer::Connection::handler(void *_Nullable context) {
                                 }
                             }
                         }
+                        CFRelease(receive_data);
                     }
                 }
+                CFRelease(data);
             }
         }
     }
@@ -393,10 +395,13 @@ CFDataRef _Nullable OAG::DebugServer::receive(Connection *, OAGDebugServerMessag
             if ([command isEqual:@"graph/description"]) {
                 NSMutableDictionary *mutableDic = [NSMutableDictionary dictionaryWithDictionary:dic];
                 mutableDic[(__bridge NSString *)OAGDescriptionFormat] = (__bridge NSString *)OAGDescriptionFormatDictionary;
+                // The command names no graph.
+                mutableDic[(__bridge NSString *)OAGDescriptionAllGraphs] = @YES;
                 CFTypeRef description = OAG::Graph::description(nullptr, mutableDic);
                 if (description) {
                     NSData *descriptionData = [NSJSONSerialization dataWithJSONObject:(__bridge id)description options:0 error:NULL];
-                    return (__bridge CFDataRef)descriptionData;
+                    // Outlives the pool: the caller releases what this returns.
+                    return (CFDataRef)CFBridgingRetain(descriptionData);
                 }
             } else if ([command isEqual:@"profiler/start"]) {
                 // FIXME: Simply return the command str for now
