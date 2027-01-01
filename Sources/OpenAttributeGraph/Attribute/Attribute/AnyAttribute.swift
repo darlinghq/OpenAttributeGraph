@@ -45,9 +45,18 @@ extension AnyAttribute {
         addInput(attribute.identifier, options: options, token: token)
     }
 
+    @available(*, deprecated, renamed: "subgraphOrNil")
+    public var subgraph2: Subgraph? { subgraphOrNil }
+
     // FIXME: Use AttributeType instead
     public func visitBody<Body: AttributeBodyVisitor>(_ visitor: inout Body) {
-        let bodyType = info.type.advanced(by: 1).pointee.self_id.type as! _AttributeBody.Type
+        let info = info
+        // A destroyed attribute has no type record, offset and indirect ones no body type; a nil one is undefined.
+        guard Int(bitPattern: info.type) != 0,
+              unsafeBitCast(info.type.pointee.self_id, to: Int.self) != 0
+        else { fatalError("attribute has no body to visit") }
+        let id = info.type.pointee.self_id
+        let bodyType = id.type as! _AttributeBody.Type
         bodyType._visitBody(&visitor, info.body)
     }
 
@@ -61,9 +70,12 @@ extension AnyAttribute {
         }
     }
 
-    public func breadthFirstSearch(options _: SearchOptions = [], _: (AnyAttribute) -> Bool) -> Bool {
-        fatalError("TODO")
+    public func breadthFirstSearch(options: SearchOptions = [], _ body: (AnyAttribute) -> Bool) -> Bool {
+        AnyAttribute.search(self, options: options, body: body)
     }
+
+    @_silgen_name("OAGGraphSearch")
+    private static func search(_ attribute: AnyAttribute, options: SearchOptions, body: (AnyAttribute) -> Bool) -> Bool
 
     public var _bodyType: Any.Type {
         info.type.pointee.self_id.type
@@ -85,6 +97,19 @@ extension AnyAttribute {
         nonmutating set {
             _indirectDependency = newValue ?? .nil
         }
+    }
+}
+
+// MARK: Hashable
+
+// Declared here for the same reason as Graph's Equatable (Graph.swift).
+extension AnyAttribute: @retroactive Hashable {
+    public static func == (lhs: AnyAttribute, rhs: AnyAttribute) -> Bool {
+        lhs.rawValue == rhs.rawValue
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(rawValue)
     }
 }
 

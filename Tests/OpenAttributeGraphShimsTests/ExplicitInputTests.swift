@@ -76,6 +76,26 @@ struct ExplicitInputTests {
     }
 
     @Test
+    func anInputAddedAfterItChangedStillMakesTheRuleStale() {
+        let graph = Graph()
+        Subgraph(graph: graph).apply {
+            let signal = Attribute(value: 1)
+            // Stays stale: it is not read again after the signal changes.
+            let other = Attribute(ReadingRule(log: Log(), source: signal))
+            _ = other.value
+            signal.value = 2
+            let rule = Attribute(CountingRule(log: Log()))
+            #expect(rule.value == 1)
+            rule.addInput(signal, token: 0)
+            #expect(rule.value == 1)
+
+            signal.value = 3
+            #expect(rule.value == 2)
+        }
+        withExtendedLifetime(graph) {}
+    }
+
+    @Test
     func addedOffsetAndIndirectInputsMakeTheRuleStale() {
         let graph = Graph()
         Subgraph(graph: graph).apply {

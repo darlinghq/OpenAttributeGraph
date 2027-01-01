@@ -5,6 +5,44 @@
 import Foundation
 import Testing
 
+private final class Log {
+    var events: [String] = []
+}
+
+private struct BodyRule: Rule {
+    let body: () -> Int
+
+    var value: Int { body() }
+}
+
+private struct DestroyedRule: Rule, ObservedAttribute {
+    let log: Log
+
+    var value: Int { 0 }
+
+    mutating func destroy() { log.events.append("destroy") }
+}
+
+private struct KeepingRule: StatefulRule {
+    typealias Value = Int
+
+    let source: Attribute<Int>
+    let log: Log
+
+    mutating func updateValue() {
+        log.events.append(hasValue ? "again" : "first")
+        value = source.value
+    }
+}
+
+private func observed(in subgraph: Subgraph, _ log: Log) {
+    subgraph.apply { _ = Attribute(DestroyedRule(log: log)).value }
+}
+
+private func flags(_ graph: Graph, _ shared: Graph) -> [UInt64] {
+    [graph, shared].flatMap { [$0.counter(for: .needsUpdate), $0.counter(for: .contextNeedsUpdate)] }
+}
+
 @MainActor
 struct GraphCompatibilityTests {
     @Test
@@ -79,14 +117,14 @@ struct GraphCompatibilityTests {
         }
     }
 
-    @Test(.disabled(if: !compatibilityTestEnabled, "Not implemented on OAG"))
+    @Test
     func counter() {
         let graph = Graph()
         #expect(graph.mainUpdates == 0)
     }
     #endif
 
-    @Test(.disabled(if: !compatibilityTestEnabled, "Not implemented on OAG"))
+    @Test
     func beginDeferringSubgraphInvalidation() {
         let graph = Graph()
 
@@ -98,5 +136,157 @@ struct GraphCompatibilityTests {
 
         graph.endDeferringSubgraphInvalidation(wasDeferring: wasDeferring2)
         graph.endDeferringSubgraphInvalidation(wasDeferring: wasDeferring1)
+    }
+
+    @Test
+    func aRequestedUpdateIsServedByTheNextTransactionOfASharingContext() {
+        let log = Log()
+        let graph = Graph()
+        let shared = Graph(shared: graph)
+        graph.onUpdate { log.events.append("graph") }
+        shared.onUpdate { log.events.append("shared") }
+        let subgraph = Subgraph(graph: shared)
+        let rule = subgraph.apply { Attribute(BodyRule { 0 }) }
+        _ = rule.value
+
+        graph.setNeedsUpdate()
+        #expect(log.events == [])
+        #expect(flags(graph, shared) == [1, 1, 1, 0])
+        _ = rule.value
+        #expect(log.events == ["graph"])
+        #expect(flags(graph, shared) == [0, 0, 0, 0])
+    }
+
+    @Test(arguments: [false, true])
+    func deferringIsAFlag(wasDeferring: Bool) {
+        let log = Log()
+        let graph = Graph()
+        let first = Subgraph(graph: graph)
+        let second = Subgraph(graph: graph)
+        observed(in: first, log)
+        observed(in: second, log)
+        #expect(graph.beginDeferringSubgraphInvalidation() == false)
+        #expect(graph.beginDeferringSubgraphInvalidation() == true)
+
+        first.invalidate()
+        #expect(log.events.count == 0)
+        graph.endDeferringSubgraphInvalidation(wasDeferring: wasDeferring)
+        #expect(log.events.count == (wasDeferring ? 0 : 1))
+        second.invalidate()
+        #expect(log.events.count == (wasDeferring ? 0 : 2))
+        graph.endDeferringSubgraphInvalidation(wasDeferring: !wasDeferring)
+        #expect(log.events.count == 2)
+    }
+
+    @Test(arguments: [false, true])
+    func onlyTheDeferringGraphWaits(sharesGraph: Bool) {
+        let log = Log()
+        let deferring = Graph()
+        let graph = sharesGraph ? Graph(shared: deferring) : Graph()
+        let subgraph = Subgraph(graph: graph)
+        observed(in: subgraph, log)
+        let wasDeferring = deferring.beginDeferringSubgraphInvalidation()
+        subgraph.invalidate()
+        #expect(log.events.count == (sharesGraph ? 0 : 1))
+        deferring.endDeferringSubgraphInvalidation(wasDeferring: wasDeferring)
+        #expect(log.events.count == 1)
+    }
+
+    #if canImport(Darwin)
+    @Test(arguments: [false, true])
+    func aReleasedGraphDestroysWhatWaitedUnlessShared(sharesGraph: Bool) {
+        let log = Log()
+        let survivor = Graph()
+        autoreleasepool {
+            let graph = sharesGraph ? Graph(shared: survivor) : Graph()
+            let subgraph = Subgraph(graph: graph)
+            observed(in: subgraph, log)
+            _ = graph.beginDeferringSubgraphInvalidation()
+            subgraph.invalidate()
+            #expect(log.events.count == 0)
+        }
+        #expect(log.events.count == (sharesGraph ? 0 : 1))
+        withExtendedLifetime(survivor) {}
+    }
+    #endif
+
+    @Test
+    func invalidatingAllValuesKeepsValuesAndDirtiesRules() {
+        let log = Log()
+        let graph = Graph()
+        let subgraph = Subgraph(graph: graph)
+        let source = subgraph.apply { Attribute(value: 1) }
+        let rule = subgraph.apply { Attribute(KeepingRule(source: source, log: log)) }
+        source.value = 5
+        #expect(rule.value == 5)
+
+        graph.invalidateAllValues()
+        #expect(source.identifier.hasValue)
+        #expect(!source.identifier.valueState.contains(.dirty))
+        #expect(rule.identifier.hasValue)
+        #expect(rule.identifier.valueState.contains(.dirty))
+        #expect(rule.value == 5)
+        #expect(log.events == ["first", "again"])
+    }
+
+    @Test
+    func countsTransactionsUpdatesAndChanges() {
+        let graph = Graph()
+        let subgraph = Subgraph(graph: graph)
+        let flags = AnyAttribute.Flags(rawValue: 1)
+        let source = subgraph.apply { Attribute(value: 1) }
+        let rule = subgraph.apply { Attribute(BodyRule { source.value }) }
+        rule.identifier.flags = flags
+        func expect(_ counts: [UInt64], sourceLocation: SourceLocation = #_sourceLocation) {
+            let queries: [Graph.CounterQueryType] = [.transactions, .updates, .changes]
+            #expect(queries.map { graph.counter(for: $0) } == counts, sourceLocation: sourceLocation)
+        }
+
+        expect([0, 0, 1])
+        _ = rule.value
+        expect([1, 1, 2])
+        _ = rule.value
+        expect([2, 1, 2])
+        AnyRuleContext(attribute: rule.identifier).update { _ = source.value }
+        subgraph.update(flags: flags)
+        expect([2, 1, 2])
+        source.value = 2
+        expect([2, 1, 3])
+        subgraph.update(flags: flags)
+        expect([3, 2, 4])
+        source.value = 2
+        expect([3, 2, 4])
+    }
+
+    @Test
+    func aCallbackGivesARuleItsReadsButNotWhatItCreates() {
+        let log = Log()
+        let graph = Graph()
+        let ruleSubgraph = Subgraph(graph: graph)
+        let callerSubgraph = Subgraph(graph: graph)
+        let source = callerSubgraph.apply { Attribute(value: 1) }
+        let rule = ruleSubgraph.apply {
+            Attribute(BodyRule {
+                log.events.append("run")
+                return 0
+            })
+        }
+        _ = rule.value
+
+        callerSubgraph.apply {
+            AnyRuleContext(attribute: rule.identifier).update {
+                #expect(Subgraph.current === callerSubgraph)
+                _ = source.value
+                _ = Attribute(DestroyedRule(log: log)).value
+            }
+        }
+        source.value = 2
+        #expect(rule.identifier.valueState.contains(.dirty))
+        _ = rule.value
+        #expect(log.events == ["run", "run"])
+        ruleSubgraph.invalidate()
+        #expect(log.events == ["run", "run"])
+        callerSubgraph.invalidate()
+        #expect(log.events == ["run", "run", "destroy"])
     }
 }

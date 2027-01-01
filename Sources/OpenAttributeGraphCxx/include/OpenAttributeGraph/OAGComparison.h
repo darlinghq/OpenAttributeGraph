@@ -40,6 +40,8 @@ OAG_EXPORT
 OAG_REFINED_FOR_SWIFT
 OAGTypeID OAGComparisonStateGetFieldType(OAGComparisonState state) OAG_SWIFT_NAME(getter:OAGComparisonState.fieldType(self:));
 
+typedef uint32_t OAGComparisonPriority OAG_SWIFT_STRUCT OAG_SWIFT_NAME(ComparisonPriority);
+
 typedef OAG_ENUM(uint8_t, OAGComparisonMode) {
     OAGComparisonModeBitwise = 0,
     OAGComparisonModeIndirect = 1,

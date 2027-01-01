@@ -102,24 +102,24 @@ public struct Attribute<Value> {
         body: UnsafePointer<Body>,
         value: UnsafePointer<Value>?,
         flags: _AttributeType.Flags = [],
-        update: @escaping AttributeUpdateBlock
+        update: AttributeUpdateBlock
     ) {
         #if os(WASI)
         // This is a compiler issue and SwiftWasm toolchain enable the assertation
         // See https://github.com/swiftwasm/swift/issues/5569
         fatalError("Swift 5.9.1 Compiler issue - type mismatch of Unmanaged<OAGGraphContext> and OAGGraphContext")
         #else
-        guard let context = Subgraph.currentGraphContext else {
-            fatalError("attempting to create attribute with no subgraph: \(Value.self)")
+        guard Subgraph.current != nil else {
+            fatalError("attempting to create attribute with no subgraph: \(Body.self)")
         }
-        let index = Graph.typeIndex(
-            ctx: context,
+        let index = Graph.retainedTypeIndex(
             body: Body.self,
             valueType: Metadata(Value.self),
             flags: flags,
             update: update
         )
         identifier = OAGGraphCreateAttribute(index: index, body: body, value: value)
+        OAGSwiftReleaseRuleType(index)
         #endif
     }
 
@@ -208,6 +208,9 @@ public struct Attribute<Value> {
         #endif
     }
 
+    @_alwaysEmitIntoClient
+    public var subgraphOrNil: Subgraph? { identifier.subgraphOrNil }
+
     // MARK: - Value
 
     public var value: Value {
@@ -290,9 +293,26 @@ extension Attribute {
         }
     }
 
+    /// Creates an attribute that has `initialValue` and does not run the rule until something makes it stale.
+    public init<R: Rule>(_ rule: R, initialValue: Value) where R.Value == Value {
+        self = withUnsafePointer(to: rule) { pointer in
+            withValuePointer(to: initialValue) { value in
+                Attribute(body: pointer, value: value, flags: R.flags) { R._update }
+            }
+        }
+    }
+
     public init<R: StatefulRule>(_ rule: R) where R.Value == Value {
         self = withUnsafePointer(to: rule) { pointer in
             Attribute(body: pointer, value: nil, flags: R.flags) { R._update }
+        }
+    }
+
+    public init<R: StatefulRule>(_ rule: R, initialValue: Value) where R.Value == Value {
+        self = withUnsafePointer(to: rule) { pointer in
+            withValuePointer(to: initialValue) { value in
+                Attribute(body: pointer, value: value, flags: R.flags) { R._update }
+            }
         }
     }
 }
