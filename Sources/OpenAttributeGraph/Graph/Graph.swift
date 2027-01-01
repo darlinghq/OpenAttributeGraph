@@ -19,41 +19,66 @@ extension Graph {
         body: _AttributeBody.Type,
         valueType: Metadata,
         flags: _AttributeType.Flags,
-        update: @escaping AttributeUpdateBlock
+        update: AttributeUpdateBlock
+    ) -> Int {
+        retainedTypeIndex(body: body, valueType: valueType, flags: flags, update: update)
+    }
+
+    // No rule type depends on a graph, and a subgraph whose graph was released has no context to pass.
+    static func retainedTypeIndex(
+        body: _AttributeBody.Type,
+        valueType: Metadata,
+        flags: _AttributeType.Flags,
+        update: AttributeUpdateBlock
     ) -> Int {
         let box = GraphRuleType(
-            bodyType: Metadata(body).rawValue,
+            body: body,
             valueType: valueType.rawValue,
             flags: flags,
-            update: update
+            update: update()
         )
-        // Swift metadata pointers are aligned; bit zero identifies a retained rule type.
-        return Int(bitPattern: Unmanaged.passRetained(box).toOpaque()) | 1
+        return box.retainedIndex()
     }
 }
 
 private final class GraphRuleType {
-    let bodyType: UnsafePointer<_Metadata>
+    let body: _AttributeBody.Type
     let valueType: UnsafePointer<_Metadata>
     // The rule's type flags: `.mainThread` rules are evaluated through the graph's main thread handler.
     let flags: _AttributeType.Flags
-    let update: AttributeUpdateBlock
+    let update: (UnsafeMutableRawPointer, AnyAttribute) -> Void
 
     init(
-        bodyType: UnsafePointer<_Metadata>,
+        body: _AttributeBody.Type,
         valueType: UnsafePointer<_Metadata>,
         flags: _AttributeType.Flags,
-        update: @escaping AttributeUpdateBlock
+        update: @escaping (UnsafeMutableRawPointer, AnyAttribute) -> Void
     ) {
-        self.bodyType = bodyType
+        self.body = body
         self.valueType = valueType
         self.flags = flags
         self.update = update
+    }
+
+    // Swift metadata pointers are aligned; bit zero identifies a retained rule type.
+    func retainedIndex() -> Int {
+        Int(bitPattern: Unmanaged.passRetained(self).toOpaque()) | 1
     }
 }
 
 private func graphRuleType(_ index: Int) -> GraphRuleType {
     Unmanaged<GraphRuleType>.fromOpaque(UnsafeRawPointer(bitPattern: index & ~1)!).takeUnretainedValue()
+}
+
+// Each attribute holds a reference to its rule type, so the one `typeIndex` returns can be given up after creating.
+@_cdecl("OAGSwiftRetainRuleType")
+func OAGSwiftRetainRuleType(_ index: Int) {
+    _ = Unmanaged.passUnretained(graphRuleType(index)).retain()
+}
+
+@_cdecl("OAGSwiftReleaseRuleType")
+func OAGSwiftReleaseRuleType(_ index: Int) {
+    Unmanaged.passUnretained(graphRuleType(index)).release()
 }
 
 @_cdecl("OAGSwiftRuleValueMetadata")
@@ -63,7 +88,7 @@ func OAGSwiftRuleValueMetadata(_ index: Int) -> UnsafeRawPointer {
 
 @_cdecl("OAGSwiftRuleBodyMetadata")
 func OAGSwiftRuleBodyMetadata(_ index: Int) -> UnsafeRawPointer {
-    UnsafeRawPointer(graphRuleType(index).bodyType)
+    UnsafeRawPointer(Metadata(graphRuleType(index).body).rawValue)
 }
 
 @_cdecl("OAGSwiftRuleFlags")
@@ -78,7 +103,7 @@ func OAGSwiftUpdateRule(_ index: Int, _ body: UnsafeMutableRawPointer, _ attribu
     guard rule.flags.contains(.mainThread),
           let handler = MainThreadHandler.current,
           handler.graph === attribute.graph else {
-        rule.update()(body, attribute)
+        rule.update(body, attribute)
         return
     }
     // The handler decides where the closure runs, possibly on another thread. The closure must see the same
@@ -87,14 +112,35 @@ func OAGSwiftUpdateRule(_ index: Int, _ body: UnsafeMutableRawPointer, _ attribu
     handler.run {
         let outerUpdate = Graph.clearUpdate()
         Graph.setUpdate(update)
-        let outerAttribute = OAGGraphExchangeUpdatingAttribute(attribute)
+        var subgraph = Subgraph.current.map { UnsafeRawPointer(Unmanaged.passUnretained($0).toOpaque()) }
+        let outerAttribute = OAGGraphExchangeUpdatingAttribute(attribute, &subgraph)
         defer {
-            _ = OAGGraphExchangeUpdatingAttribute(outerAttribute)
+            _ = OAGGraphExchangeUpdatingAttribute(outerAttribute, &subgraph)
             Graph.setUpdate(outerUpdate)
         }
-        rule.update()(body, attribute)
+        rule.update(body, attribute)
     }
 }
+
+@_cdecl("OAGSwiftDestroyBody")
+func OAGSwiftDestroyBody(_ index: Int, _ body: UnsafeMutableRawPointer) {
+    let type = graphRuleType(index).body
+    if type._hasDestroySelf {
+        type._destroySelf(body)
+    }
+}
+
+@_cdecl("OAGSwiftMainThreadHandlerGraph")
+func OAGSwiftMainThreadHandlerGraph() -> UnsafeRawPointer? {
+    MainThreadHandler.current.map { UnsafeRawPointer(Unmanaged.passUnretained($0.graph).toOpaque()) }
+}
+
+// Only called when the handler graph above is not nil.
+@_cdecl("OAGSwiftRunOnMainThread")
+func OAGSwiftRunOnMainThread(_ function: @convention(c) (UnsafeRawPointer) -> Void, _ context: UnsafeRawPointer) {
+    MainThreadHandler.current!.run { function(context) }
+}
+
 
 /// The handler installed by `Graph.withMainThreadHandler(_:do:)` on the current thread.
 private final class MainThreadHandler {
@@ -123,7 +169,10 @@ private final class MainThreadHandler {
 }
 
 @_silgen_name("OAGGraphExchangeUpdatingAttribute")
-private func OAGGraphExchangeUpdatingAttribute(_ attribute: AnyAttribute) -> AnyAttribute
+private func OAGGraphExchangeUpdatingAttribute(
+    _ attribute: AnyAttribute,
+    _ subgraph: inout UnsafeRawPointer?
+) -> AnyAttribute
 
 @_silgen_name("OAGGraphSetInvalidationCallback")
 private func OAGGraphSetInvalidationCallback(
@@ -167,7 +216,8 @@ extension Graph {
     ///
     /// While it is installed, every rule of this graph that is flagged `.mainThread` and evaluated on this thread
     /// is passed to `handler` as a closure instead of being run directly. The handler runs the closure (typically
-    /// on the main thread, and before it returns).
+    /// on the main thread, and before it returns). The `destroy()` and deinitializers of this graph's invalidated
+    /// attributes are passed to it the same way.
     public func withMainThreadHandler(_ handler: (() -> Void) -> Void, do body: () -> Void) {
         withoutActuallyEscaping(handler) { handler in
             let installed = MainThreadHandler(graph: self, run: handler)
